@@ -9,12 +9,12 @@ Sub Nano Rust is a native Rust CLI rewrite of [NVlabs Nanolize](https://github.c
 
 ## Status: native Rust scope verified
 
-`nanolize scope-verify` on branch `candidate/rust` at commit `5041489fd0b57557d69c08eac579f4fd053e5247` against baseline `89e9547ffbbb4b1ab56df8299003492e` reports:
+`nanolize scope-verify` on branch `candidate/rust` at commit `9d0fc663f7b2d92d659aa7d6e92f909a73fa618b` against baseline `89e9547ffbbb4b1ab56df8299003492e` reports:
 
 - status `checks_passed`, `verification_scope: full`
 - 10/10 frozen checks passed, 0 blocking issues
 - obligation ledger complete: verified 7, retired 5
-- `budget_status: met`: 1,103,457 comparison tokens vs 9,516,565 baseline tokens (target 4,758,282), `target_met: true`
+- `budget_status: met`: 1,177,902 comparison tokens vs 9,516,565 baseline tokens (target 4,758,282), `target_met: true`
 - leaf coverage status `ready` (non-strict)
 
 Frozen checks passed:
@@ -36,21 +36,25 @@ The candidate is a Python-free tree: the original Python runtime has been remove
 
 - `rust/src` contains native Rust modules for snapshots, Python syntax and analysis, discovery, planning, full native `scope_check` attach/public output, HTML rendering and the CLI command entry points.
 - Full-repo parity for `inspect`, `discover`, `count-tokens` and `plan` (core/all scope, check classification, full native `scope_check` attach/public output and HTML rendering).
-- Real native `scope-audit` for Python tests.
+- Native `scope-audit` covers Python tests, ES-module tests and designed compiled files, with parity fixtures.
+- Native `job_runtime.rs` core: configuration/state, append-only ledger with request replay, SHA-256 artifact records, workspaces and deterministic runner steps.
 - Native `job-tools` catalog (40 tools, no embedded JSON snapshot).
 - Native CLI wiring:
-  - `serve`: native MCP stdio server over the full 51-tool operation catalog, with exact catalog digest `86d44433067e9d6d315844ef14e35788f0ea18c60383eb4071199ad978db88c4`; `tools/list` returns 51 tools.
-  - `baseline` and `verify`: backed by the native verification core (check validation, execution and stability; native baseline/verify roundtrip).
+  - `serve`: native MCP stdio server over the full 51-tool operation catalog, with exact catalog digest `86d44433067e9d6d315844ef14e35788f0ea18c60383eb4071199ad978db88c4`; `tools/list` returns 51 tools and `tools/call` now wires 5 tools (`operation_identity`, `propose_test_environment`, `query_agent_knowledge`, `capability_preview_status`, `execution_review_status`).
+  - `baseline` and `verify`: backed by the native verification core (check validation, execution and stability; native baseline/verify roundtrip). Verification check fields now cover `runtime`, `env`, `env_allowlist`, `gpus`, `network`, `sandbox`, `scenario`, `assets`, `caches` and `dependencies`, with `env`/`env_allowlist` applied at execution.
   - `identity --catalog`.
-- Test suite: 32 library tests plus 8 binary tests covering the library verification/MCP core and CLI behavior.
+- Test suite: 45 library tests plus 12 binary tests covering the verification/MCP/runtime core and CLI behavior.
 - Commands also include `prompts list`, `job-tools`, `identity` and `workflow`.
 
 ### Remaining limits
 
-- MCP `tools/call` currently wires `operation_identity` only; the other known catalog tools return an explicit MCP error ("not yet wired") rather than live execution.
-- The native `baseline`/`verify` pair implements the explicit-check core, not the full original verification engine (runtime, provenance, sandbox and job-tool integration).
-- The live review/job runtime is not yet ported.
-- `scope-audit` covers Python test sources only; ES-module and compiled designed tests are not ported.
+- MCP `tools/call` wires 5 tools; the other 46 catalog tools still return explicit not-yet-wired errors.
+- `runtime`, `sandbox`, network and dependency-lending settings are validated but not enforced at execution.
+- Runtime provenance auditing and the compiled, scenario and JUnit runners are not ported.
+- The `job_runtime` core is not wired into CLI/MCP agent execution.
+- The live review/job runtime (agent sessions, git worktrees/checkpoints and full check execution) is not ported.
+- `propose_test_environment` is simplified (filesystem walk, not git); `query_agent_knowledge` is simplified.
+- `scope-audit` uses an ES-module lexical fallback and covers common compiled forms.
 - `scope_check` covers the no-structure-index path.
 - Leaf-validity knockouts remain non-assessed (non-strict).
 
