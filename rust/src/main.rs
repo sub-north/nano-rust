@@ -37,6 +37,8 @@ mod replan_chain_tests;
 mod selected_checks_tests;
 #[cfg(test)]
 mod static_cut_tests;
+#[cfg(test)]
+mod static_es_imports_tests;
 #[cfg(any(test, all(windows, feature="native-knowledge-cli")))]
 mod knowledge_envelope;
 #[cfg(test)]

@@ -13,6 +13,7 @@ def main():
     p.add_argument("--repo",type=Path,required=True)
     p.add_argument("--output",type=Path,required=True)
     p.add_argument("--with-static-cut", action="store_true")
+    p.add_argument("--with-es-imports", action="store_true")
     args=p.parse_args()
     repo=args.repo.resolve()
     sys.path.insert(0,str(repo/"upstream/src"))
@@ -123,6 +124,36 @@ def main():
                                       {"id":"vendors","label":"Leave out optional files","paths":["kit","other"]}],
                       "checks":[]}
         inputs.append(("one labeled static C and C++ include probe",cut_root,cut_manifest,["vendors"],50,True,[]))
+    if args.with_es_imports:
+        es_root=private/"authored Node source probe"
+        for rel, content in {
+            "packages/client/package.json": '{"name":"fixture-client","type":"module"}\n',
+            "packages/client/src/entry.ts": (
+                'import { preferred } from "./shared.js";\n'
+                'import type { Options } from "./bridge.js";\n'
+                'export { marker } from "./public.js";\n'
+                'import "./side-effect.js";\n'
+                'export const load = () => import("./late.js");\n'
+                'export const value: Options = { value: preferred };\n'
+            ),
+            "packages/client/src/shared.js": "export const preferred = 2;\n",
+            "packages/client/src/shared.ts": "export const preferred = 1;\n",
+            "packages/client/src/bridge.js": "export const bridge = 3;\n",
+            "packages/client/src/bridge.d.ts": "export interface Options { value: number }\n",
+            "packages/client/src/public.js": "export const marker = 4;\n",
+            "packages/client/src/side-effect.js": "export const effect = 5;\n",
+            "packages/client/src/late.js": "export const late = 6;\n",
+            "outside/page.js": 'import { utility } from "./util.js";\nexport const result=utility;\n',
+            "outside/util.js": "export const utility = 7;\n",
+        }.items():
+            file=es_root/rel
+            file.parent.mkdir(parents=True,exist_ok=True)
+            file.write_bytes(content.encode("utf-8"))
+        es_manifest={"schema_version":1,"name":"Static ES import fixture",
+                     "goal":"Trace declared Node-package modules without running source or tooling",
+                     "capabilities":[{"id":"core","label":"Retain runtime source","paths":["packages","outside"],"required":True}],
+                     "checks":[]}
+        inputs.append(("one labeled nested Node package ES import probe",es_root,es_manifest,[],50,True,[]))
     cases=[]
     for label,root,raw,excluded,rate,modern,left in inputs:
         plan=plan_capabilities(root,raw,excluded=excluded,retain_percent=rate,_carry_follows_selection=modern)
@@ -130,6 +161,7 @@ def main():
         assert valid["selection"].get("carry_left_out",[])==left,(label,valid["selection"])
         result={key:valid[key] for key in ("selection","source_budget","baseline","protected_configuration_files","complete","warnings")}
         if args.with_static_cut: result["scopes"]=valid["scopes"]
+        if args.with_es_imports: result["file_imports"]=valid["file_imports"]
         result.update(checks=valid["checks"],unverified_capabilities=valid["unverified_capabilities"],
                       author_budget=author_budget(valid),carried_paths=carried_paths(valid),
                       carried_paths_measured=carried_paths(valid,measured=True),
@@ -142,16 +174,25 @@ def main():
                   ("source_budget","target_lines"),
               ]}
         cases.append(dict(case=label,root=str(root),raw=raw,excluded=excluded,rate=rate,carry_follows_selection=modern,budget_double_bits=bits,
-                          saved_plan=plan,with_check_scope=True,with_static_cut=args.with_static_cut,
+                          saved_plan=plan,with_check_scope=True,with_static_cut=args.with_static_cut,with_es_imports=args.with_es_imports,
                           expected=result,expected_inventory=valid["inventory"],expected_measurement=valid["size_measurement"],
                           original_ownership=[{k:v for k,v in row.items() if k in ("id","paths","files")} for row in plan["capabilities"]]))
         print(f"PASS pinned {label}; left_out={left}; source={valid['selection']['source_tokens']}; "
               f"configuration={valid['selection']['configuration_tokens']}; target={valid['source_budget']['target_tokens']}")
     if args.with_static_cut:
-        authored=cases[-1]["saved_plan"]
+        authored=cases[8]["saved_plan"]
         assert authored["scopes"]["includes"]=={"app/main.cpp":["app/shared.h","app/stdio.h","kit/compat/feature.h","kit/extra.h","kit/isolated.h"]},authored["scopes"]
         assert "kit/isolated.h" not in authored["selection"]["retained_files"]
         print("PASS original cut keeps static edges in full inventory after optional owner removal; ignores self, ambiguity, and standard angle shadow")
+    if args.with_es_imports:
+        es=cases[-1]["saved_plan"]
+        prefix="packages/client/src/"
+        expected={prefix+"entry.ts":[prefix+file for file in [
+            "bridge.d.ts","bridge.js","late.js","public.js","shared.ts","side-effect.js"
+        ]]}
+        assert es["file_imports"]==expected,es["file_imports"]
+        assert "outside/page.js" in es["inventory"]
+        print("PASS original ES graph: nested package, outside gate, written-for priority, declaration plus JS, type-only, re-export and literal dynamic")
     mixed_plan=cases[7]["saved_plan"]
     classified={k:[check["name"] for check in bucket] for k,bucket in mixed_plan["checks"].items()}
     assert classified["count"]==["count-only-core"]
@@ -192,12 +233,21 @@ def main():
         print(f"PASS pinned original rejects saved-plan alteration: {title}")
     if args.with_static_cut:
         title="saved include cannot name its own source"
-        candidate=deepcopy(cases[-1]["saved_plan"])
+        candidate=deepcopy(cases[8]["saved_plan"])
         candidate["scopes"]["includes"]["app/main.cpp"]=["app/main.cpp"]
         try: _validated_plan(candidate)
-        except ValueError as err: tampered.append({"case":title,"base_case":len(cases)-1,"saved_plan":candidate,"upstream_error":str(err)})
+        except ValueError as err: tampered.append({"case":title,"base_case":8,"saved_plan":candidate,"upstream_error":str(err)})
         else: raise AssertionError("Original accepted a self-edge in the saved cut")
         print("PASS original rejects a self-edge in frozen includes")
+    if args.with_es_imports:
+        title="saved ES import cannot repeat a source target"
+        candidate=deepcopy(cases[-1]["saved_plan"])
+        targets=candidate["file_imports"]["packages/client/src/entry.ts"]
+        targets.insert(0,targets[0])
+        try: _validated_plan(candidate)
+        except ValueError as err: tampered.append({"case":title,"base_case":len(cases)-1,"saved_plan":candidate,"upstream_error":str(err)})
+        else: raise AssertionError("Original accepted a duplicate saved import")
+        print("PASS original rejects a repeated source edge in frozen imports")
     refused=[]
     for label,carry,excluded,rate in [
         ("duplicate raw carry",["core.py","core.py"],[],50),

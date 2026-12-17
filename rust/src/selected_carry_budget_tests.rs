@@ -264,6 +264,7 @@ pub(crate) fn projection(case:&Value,rules:&Value)->Result<Value>{
         }
         result["scopes"]=cut;
     }
+    if case["with_es_imports"]==true { result["file_imports"]=live["file_imports"].clone(); }
     Ok(result)
 }
 
