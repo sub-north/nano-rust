@@ -1,0 +1,36 @@
+name: Linux read-only replay evidence
+on:
+  push:
+    branches: ['parity/native-linux-replay']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  stock-linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - name: Check unchanged repository Rust crate on stock Ubuntu
+        shell: bash
+        run: |
+          mkdir -p test-evidence
+          python -m pip install Pillow==11.3.0
+          set +e
+          cargo check --locked --no-default-features --manifest-path rust/Cargo.toml 2>&1 | tee test-evidence/stock-linux.log
+          status=${PIPESTATUS[0]}
+          set -e
+          python verification/proof_linux.py --name 'Unmodified app crate: stock Linux compilation' --log test-evidence/stock-linux.log --exit "$status" --output test-evidence/stock-linux.png
+          exit "$status"
+      - name: Upload unmodified build log and PNG
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: stock-linux-build-evidence
+          path: test-evidence/
+          if-no-files-found: warn
