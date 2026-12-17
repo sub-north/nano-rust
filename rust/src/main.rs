@@ -25,6 +25,8 @@ mod operation_identity;
 mod strict_records;
 #[cfg(test)]
 mod frozen_inventory_tests;
+#[cfg(test)]
+mod live_ownership_tests;
 #[cfg(any(test, all(windows, feature="native-knowledge-cli")))]
 mod knowledge_envelope;
 #[cfg(test)]

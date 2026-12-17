@@ -1,0 +1,45 @@
+name: Native live manifest ownership
+on:
+  push:
+    branches: ['parity/native-live-ownership']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - name: Measure live pinned manifest ownership and selector refusals
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $env:PYTHONIOENCODING = "utf-8"
+          New-Item -ItemType Directory -Force test-evidence | Out-Null
+          python -m pip install mcp==2.3.0 tiktoken==0.12.0 *> $null
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -B -X utf8 verification/make_live_ownership_oracle.py --repo . --output target/live-ownership-reference/oracle.json 2>&1 | Tee-Object test-evidence/live-ownership-oracle.log
+          $code = $LASTEXITCODE
+          ./verification/proof.ps1 -Name 'Pinned original live manifest ownership' -Log test-evidence/live-ownership-oracle.log -ExitCode $code -Output test-evidence/live-ownership-oracle.png
+          exit $code
+      - name: Differential actual Rust live ownership
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $env:SUB_NANO_LIVE_OWNERSHIP_ORACLE = (Resolve-Path target/live-ownership-reference/oracle.json).Path
+          cargo test --locked --release --manifest-path rust/Cargo.toml live_ownership -- --nocapture 2>&1 | Tee-Object test-evidence/live-ownership-native.log
+          $code = $LASTEXITCODE
+          ./verification/proof.ps1 -Name 'Exact native live manifest ownership subset' -Log test-evidence/live-ownership-native.log -ExitCode $code -Output test-evidence/live-ownership-native.png
+          exit $code
+      - name: Retain raw test logs and proof PNGs only
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-live-ownership-evidence
+          path: test-evidence/
