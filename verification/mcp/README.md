@@ -13,10 +13,12 @@ code, request file contents or write files. Restart to refresh.
 
 This is a separate Cargo example so it cannot alter the existing CLI's default
 entry point. No Python runtime is used by the example. Not a replacement for
-the entire upstream server: 2 restricted operation names out of 51, not two
-complete contracts. Both require the exact canonical startup path. Only
+the entire upstream server: 3 native operation names out of 51, not three complete upstream contracts.
+The two data tools require the exact startup path or its canonical spelling.
 `inspect_repository` (scope ".", limit 1–100, default 20) and
-`discover_capabilities` (path only) are advertised. Explicit selectors, file
+`discover_capabilities` (path only) are joined by
+`operation_identity`, which hashes the actual three wire schemas and policies.
+CLI/JSON and upstream identities intentionally do not align. Explicit selectors, file
 output, oversized discovery lists, other tools, dynamic refresh, cancellation
 and alternative protocol versions remain out of scope. Responses above 16 MiB
 of serialized tool data are refused; frames above 1 MiB terminate the session.

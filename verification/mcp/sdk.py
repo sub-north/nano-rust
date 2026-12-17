@@ -10,8 +10,9 @@ async def verify(d):
     params=StdioServerParameters(command=binary,args=[d],cwd=d)
     async with Client(params,read_timeout_seconds=30) as client:
         tools=(await client.list_tools()).tools
-        assert len(tools)==2
+        assert len(tools)==3
         for t in tools:
+            if t.name=="operation_identity": continue
             a=t.annotations
             assert a.read_only_hint and a.idempotent_hint and not a.destructive_hint and not a.open_world_hint
             assert t.input_schema['additionalProperties'] is False

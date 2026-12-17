@@ -15,8 +15,8 @@ def check(d):
     assert ref[0]['result']['protocolVersion']==got[0]['result']['protocolVersion']
     assert ref[0]['result']['capabilities']['tools']==got[0]['result']['capabilities']['tools'],ref[0]['result']['capabilities']
     tools={t['name']:t for t in got[1]['result']['tools']}
-    assert set(tools)=={inspect,discover}
-    print('2 restricted names /',len(ref[1]['result']['tools']),'registered upstream operations')
+    assert set(tools)=={inspect,discover,"operation_identity"}
+    print('3 native names /',len(ref[1]['result']['tools']),'registered upstream operations')
     for a,b in zip(ref[2:],got[2:],strict=True):
         if a['id']>=7:
             assert 'structuredContent' in a['result'],a

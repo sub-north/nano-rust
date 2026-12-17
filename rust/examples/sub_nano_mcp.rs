@@ -13,6 +13,10 @@ use std::{io::{self,BufRead,Read,Write},path::{Path,Prefix,Component}};
 
 const INSPECT:&str="inspect_repository";
 const DISCOVER:&str="discover_capabilities";
+const IDENTITY:&str="operation_identity";
+const CONTRACT_REVISION:u32=1;
+const SCOPE:&str="native-read-only-mcp";
+const NAMES:[&str;3]=[DISCOVER,INSPECT,IDENTITY];
 const LIMIT:u64=1<<20;
 
 struct Session {
@@ -31,6 +35,15 @@ fn open(path:&Path)->Result<Session>{
 }
 
 fn describe(name:&str)->Value{
+    if name==IDENTITY{
+        return json!({"name":name,"description":"Read this process's actual schemas, effects and version identity.",
+            "inputSchema":{"type":"object","properties":{
+                "expected_digest":{"anyOf":[{"type":"string","pattern":"^[a-f0-9]{64}$"},{"type":"null"}],"default":null},
+                "include_catalog":{"type":"boolean","default":false}
+            },"additionalProperties":false},
+            "outputSchema":{"type":"object","additionalProperties":true},
+            "annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}});
+    }
     let mut properties=json!({"path":{"type":"string","description":"Exact absolute path selected at startup"}});
     if name==INSPECT {
         properties["scope"]=json!({"type":"string","const":".","default":"."});
@@ -50,14 +63,19 @@ fn call(session:&Session,params:&Value)->Value{
     let known:&[&str]=match name{
         INSPECT=>&["limit","path","scope"],
         DISCOVER=>&["entrypoints","output","path"],
+        IDENTITY=>&["expected_digest","include_catalog"],
         _=>return failed(&format!("Unknown tool: {name}")),
     };
-    let Some(args)=params["arguments"].as_object() else{return failed("Expected object arguments")};
+    let empty=serde_json::Map::new();
+    let Some(args)=params.get("arguments").map_or(Some(&empty),Value::as_object) else{return failed("Expected object arguments")};
     let mut unknown:Vec<_>=args.keys().filter(|k|!known.contains(&k.as_str())).collect();
     unknown.sort();
     if !unknown.is_empty(){
         let labels=unknown.into_iter().take(20).map(|k|k.chars().take(80).collect::<String>()).collect::<Vec<_>>().join(", ");
         return failed(&format!("{name}: unknown parameter {labels} (parameters: {}). If a skill of the nanolize plugin told you to pass it, the plugin's skills are older than this runtime: install the plugin again.",known.join(", ")));
+    }
+    if name==IDENTITY{
+        return identity(args);
     }
     if !matches!(args.get("path").and_then(Value::as_str),Some(p) if p==session.selected || p==session.analysis.root){
         return failed("Only the startup repository is available");
@@ -75,11 +93,55 @@ fn call(session:&Session,params:&Value)->Value{
         }
         session.discovery.clone()
     };
+    result(report)
+}
+
+fn result(report:Value)->Value{
     let text=report.to_string();
     if text.len()>16*1024*1024{return failed("Report exceeds read-only response limit")}
     json!({"content":[{"type":"text","text":text}],"structuredContent":report,"isError":false})
 }
 
+fn canonical(value:&Value)->Value{
+    match value{
+        Value::Object(entries)=>{
+            let sorted=entries.iter().map(|(k,v)|(k.clone(),canonical(v))).collect::<std::collections::BTreeMap<_,_>>();
+            Value::Object(sorted.into_iter().collect())
+        }
+        Value::Array(entries)=>Value::Array(entries.iter().map(canonical).collect()),
+        other=>other.clone()
+    }
+}
+fn identity(args:&serde_json::Map<String,Value>)->Value{
+    let expected=match args.get("expected_digest"){
+        None|Some(Value::Null)=>None,
+        Some(Value::String(s)) if s.len()==64 && s.bytes().all(|b|b.is_ascii_digit() || (b'a'..=b'f').contains(&b))=>Some(s.as_str()),
+        _=>return failed("ValueError: Expected operation digest must be a lowercase SHA-256")
+    };
+    let Some(include)=args.get("include_catalog").map_or(Some(false),Value::as_bool) else {
+        return failed("Expected include_catalog to be a boolean");
+    };
+    let version=env!("CARGO_PKG_VERSION");
+    let catalog=NAMES.map(|name|{
+        let tool=describe(name);
+        let annotations=&tool["annotations"];
+        json!({"name":name,"input_schema":tool["inputSchema"],"output_schema":tool["outputSchema"],
+            "description":tool["description"],"annotations":annotations,
+            "policy":{"revision":1,"effects":[if name==IDENTITY{"read_contract"}else{"read_target"}],
+            "annotations":annotations,"target_content":if name==IDENTITY{"none"}else{"untrusted"}}})
+    });
+    let canonical=canonical(&json!({"schema_version":1,"contract_revision":CONTRACT_REVISION,
+        "package_version":version,"operations":catalog}));
+    let digest=snapshot::sha(canonical.to_string().as_bytes());
+    let mut report=json!({"schema_version":1,"operation":"identity","version":version,
+        "operation_count":catalog.len(),"operation_contract_digest":digest,"contract_revision":CONTRACT_REVISION,
+        "catalog_scope":SCOPE,"compatibility":match expected {
+            None=>"unknown",Some(value) if value==digest=>"aligned",Some(_)=>"mismatch"
+        },"limits":["Effect annotations do not authorize commands or isolate execution.",
+        "This scoped native MCP catalog is not the upstream catalog."]});
+    if include{report["catalog"]=json!(catalog)}
+    result(report)
+}
 fn rpc(session:&Session,q:Value)->Option<Value>{
     let id=q.get("id")?;
     let method=q["method"].as_str()?;
@@ -91,7 +153,7 @@ fn rpc(session:&Session,q:Value)->Option<Value>{
             "serverInfo":{"name":"sub-nano-rust-readonly","version":env!("CARGO_PKG_VERSION")},
             "instructions":"Read-only snapshot selected by the operator at startup. No project execution, writes or other repositories."}),
         "ping"=>json!({}),
-        "tools/list"=>json!({"tools":[describe(INSPECT),describe(DISCOVER)]}),
+        "tools/list"=>json!({"tools":NAMES.map(describe)}),
         "tools/call"=>call(session,&q["params"]),
         _=>return Some(json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"Method not found","data":method}}))
     };
