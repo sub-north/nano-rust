@@ -1,5 +1,5 @@
 #![recursion_limit = "512"]
-#![cfg_attr(not(feature = "native-knowledge-cli"), windows_subsystem = "windows")]
+#![cfg_attr(not(any(feature = "native-knowledge-cli", all(test, feature = "oracle-export-probe"))), windows_subsystem = "windows")]
 mod snapshot;
 #[cfg(all(windows, any(test, feature="native-knowledge-cli")))]
 mod knowledge_handles;
@@ -68,6 +68,7 @@ fn request() -> Result<()> {
     serde_json::to_writer(std::io::stdout().lock(), &output)?;
     Ok(())
 }
+#[cfg(not(all(test, feature="oracle-export-probe")))]
 #[tokio::main(worker_threads = 2)]
 async fn main() {
     #[cfg(all(windows, feature = "native-knowledge-cli"))]
@@ -108,5 +109,13 @@ async fn main() {
                 .show();
         }
         std::process::exit(1)
+    }
+}
+
+#[cfg(all(test, feature="oracle-export-probe"))]
+fn main() {
+    if std::env::args_os().len() > 1 {
+        eprintln!("Test-only knowledge export command has not been implemented");
+        std::process::exit(2);
     }
 }

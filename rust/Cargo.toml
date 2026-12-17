@@ -7,6 +7,7 @@ publish = false
 
 [features]
 native-knowledge-cli = []
+oracle-export-probe = []
 
 [dependencies]
 anyhow = "1"
@@ -42,3 +43,10 @@ winresource = "0.1"
 
 [profile.release]
 strip = true
+
+# Isolated subprocess oracle, never built as an application, example, or package.
+[[test]]
+name = "knowledge_export_probe"
+path = "src/main.rs"
+harness = false
+required-features = ["oracle-export-probe"]
