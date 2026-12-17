@@ -16,7 +16,7 @@ fn end_to_end_knowledge_actual_source_to_compiled_artifact_and_queries()->Result
     ensure!(cases.len()==4,"Expected fully original four scope cases");
     let mut fail=Vec::new();
     for case in cases{
-        let result=super::compile_knowledge_tests::compile(case,&data["rules"]).and_then(|(_fresh,package)|{
+        let result:Result<()>=super::compile_knowledge_tests::compile(case,&data["rules"]).and_then(|(_fresh,package)|{
             ensure!(package==case["expected_compiled"],"Fresh compiler digest disagrees with original");
             let valid=super::validated(&super::bytes(&package)?)?;
             ensure!(valid.validated_records()["package_sha256"]==case["expected_compiled"]["package_sha256"],
