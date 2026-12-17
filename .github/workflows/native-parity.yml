@@ -1,7 +1,7 @@
 name: Native Rust parity
 on:
   push:
-    branches: ['parity/native-cli']
+    branches: ['parity/native-identity']
   workflow_dispatch:
 permissions:
   contents: read
@@ -34,6 +34,15 @@ jobs:
           & $python -IB -X utf8 verification/verify.py 2>&1 | Tee-Object test-evidence/03-native-oracle.log
           $code = $LASTEXITCODE
           ./verification/proof.ps1 -Name 'Native CLI and Python oracle parity' -Log test-evidence/03-native-oracle.log -ExitCode $code -Output test-evidence/03-native-oracle.png
+          exit $code
+      - name: Verify native runtime identity
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $python = Resolve-Path .venv/Scripts/python.exe
+          & $python -IB -X utf8 verification/check_identity.py 2>&1 | Tee-Object test-evidence/04-native-identity.log
+          $code = $LASTEXITCODE
+          ./verification/proof.ps1 -Name 'Native runtime identity parity' -Log test-evidence/04-native-identity.log -ExitCode $code -Output test-evidence/04-native-identity.png
           exit $code
       - name: Retain test logs and proof cards
         if: always()
