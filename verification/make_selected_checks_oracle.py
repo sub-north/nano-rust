@@ -331,7 +331,7 @@ def main():
             print(f"PASS original full saved-plan historical replay: {title}; {len(expected)} top-level fields; scopes={len(row['expected_legacy_partition'])}")
         mutations=[
             ("frozen manifest no longer binds raw source",0,lambda p:p["manifest"].update(goal="Changed, not freshly reviewed")),
-            ("frozen graph ownership changed",0,lambda p:p["capabilities"][0].update(files=[])),
+            ("frozen graph ownership changed",0,lambda p:next(node for node in p["capabilities"] if node["id"]=="core").update(files=[])),
             ("an unrecorded empty findings key cannot be injected",1,lambda p:p.update(findings=[])),
             ("older frozen import graph cannot name its own file",0,lambda p:p["file_imports"].update({"core.py":["core.py"]})),
             ("unknown saved replay field cannot be persisted",0,lambda p:p.update(unreviewed_replay=True)),
