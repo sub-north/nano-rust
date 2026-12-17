@@ -5,10 +5,10 @@ use serde_json::Value;
 use std::{collections::BTreeSet,fs,path::Path};
 
 
-fn listed(data:&Value,needle:&str)->bool{
+pub(crate) fn listed(data:&Value,needle:&str)->bool{
     data.as_array().is_some_and(|array|array.iter().any(|entry|entry.as_str()==Some(needle)))
 }
-fn gate_patterns(name:&str, patterns:&Value)->Result<bool>{
+pub(crate) fn gate_patterns(name:&str, patterns:&Value)->Result<bool>{
     let names=patterns.as_array().context("Missing pinned file policy patterns")?;
     for pattern in names{
         let pattern=pattern.as_str().context("Invalid pinned pattern")?;
@@ -34,9 +34,10 @@ fn gate_patterns(name:&str, patterns:&Value)->Result<bool>{
     Ok(false)
 }
 
-fn basename(path:&str)->&str{path.rsplit('/').next().unwrap_or(path)}
+pub(crate) fn basename(path:&str)->&str{path.rsplit('/').next().unwrap_or(path)}
 
-fn inventory(repo:&crate::snapshot::Repo,rules:&Value)->Result<Value>{
+pub(crate) fn ownership_context<'a>(repo:&'a crate::snapshot::Repo,rules:&'a Value)
+    ->Result<(BTreeSet<&'a str>,BTreeSet<&'a str>)>{
     // The current snapshot lacks the exact configured Python test collector.
     // This auditable subset must not accept a scope using that discovery seam.
     ensure!(!repo.rows.iter().any(|row|matches!(basename(&row.path),
@@ -77,6 +78,12 @@ fn inventory(repo:&crate::snapshot::Repo,rules:&Value)->Result<Value>{
                 && (*owner!="node"||!listed(&rules["modules"],&row.ext)||modules.contains(row.path.as_str()))
         })
     }).collect::<BTreeSet<_>>();
+    Ok((modules,present))
+}
+
+fn inventory(repo:&crate::snapshot::Repo,rules:&Value)->Result<Value>{
+    let (modules,present)=ownership_context(repo,rules)?;
+    let tables=rules["ecosystems"].as_object().context("Missing pinned ownership table")?;
     let mut out=serde_json::Map::new();
     for row in &repo.rows{
         if row.test||(!listed(&rules["source"],&row.ext)&&!modules.contains(row.path.as_str())) {continue;}
