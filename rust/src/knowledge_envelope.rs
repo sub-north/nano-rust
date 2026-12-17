@@ -303,3 +303,7 @@ fn native_knowledge_text_matches_upstream_disclosure_decisions() {
     }
     assert!(mismatches.is_empty(), "Text guard accepted cases the pinned upstream refuses: {mismatches:?}");
 }
+
+#[cfg(test)]
+#[path = "build_knowledge_tests.rs"]
+mod build_knowledge_tests;
