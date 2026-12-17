@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Experimental MCP server: session bound to a single trusted local snapshot at launch.
 #![allow(dead_code)]
+#[path="../src/core_assets.rs"] mod core_assets;
 #[path="../src/analysis.rs"] mod analysis;
 #[path="../src/discovery.rs"] mod discovery;
 #[path="../src/node.rs"] mod node;
