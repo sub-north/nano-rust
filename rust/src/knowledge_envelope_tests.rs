@@ -27,10 +27,8 @@ fn redigest(package: &mut Value) {
     package["package_sha256"] = json!(crate::snapshot::sha(&body));
 }
 
-// Baseline shows that strict syntactic parsing alone is not package validation.
 fn validate(bytes: &[u8]) -> anyhow::Result<()> {
-    crate::strict_records::parse(bytes, MAX_PACKAGE)?;
-    Ok(())
+    crate::knowledge_envelope::verify(bytes)
 }
 
 fn refused(mut package: Value, rehash: bool, message: &str) {
