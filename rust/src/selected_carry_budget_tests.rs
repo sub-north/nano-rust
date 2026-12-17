@@ -91,7 +91,7 @@ fn bind_saved_prefix(
     ensure!(saved["size_measurement"]==*measured,"Saved token measurement differs from the fresh native measurement");
     ensure!(saved["retain_percent"]==case["rate"]&&saved["excluded"]==case["excluded"]&&saved["locked"]==json!([]),
         "Saved plan request differs from the supported raw scope inputs");
-    ensure!(saved["complete"]==measured["complete"]&&(case["with_rule2_partition"]==true||saved["warnings"]==measured["warnings"]),
+    ensure!((case["with_measured_findings"]==true||saved["complete"]==measured["complete"])&&(case["with_rule2_partition"]==true||saved["warnings"]==measured["warnings"]),
         "Saved completeness or warnings differ from the supported fresh reads");
 
     let mut manifest=live["manifest"].clone();
@@ -145,7 +145,12 @@ pub(crate) fn projection(case:&Value,rules:&Value)->Result<Value>{
     // Reuse the exact native production-path snapshot and already tested token
     // receipt. Do not consult any original plan fields or desktop budget.
     let carry_refs=carry.iter().map(String::as_str).collect::<BTreeSet<_>>();
-    let measured=crate::token_measurement_tests::measure(root,&repo,rules,&carry_refs,None)?;
+    let fresh=if case["with_measured_findings"]==true {
+        Some(crate::frozen_findings_tests::FreshFindings::inspect(&repo,&source)?)
+    }else{None};
+    let measured=if let Some(fresh)=fresh.as_ref(){
+        crate::token_measurement_tests::measure_with_frozen_source_findings(root,&repo,rules,&carry_refs,fresh)?
+    }else{crate::token_measurement_tests::measure(root,&repo,rules,&carry_refs,None)?};
     if let Some(expected)=case.get("expected_measurement") {
         ensure!(&measured==expected,"Fresh native measurement differs from the original receipt");
     }
@@ -294,6 +299,10 @@ pub(crate) fn projection(case:&Value,rules:&Value)->Result<Value>{
     }
     if replaying{
         let saved=case.get("saved_plan").context("Historical replay needs fresh-bound saved input")?;
+        if let Some(fresh)=fresh.as_ref(){
+            fresh.bind_snapshot(&measured,saved)?;
+            fresh.apply(&mut result,&measured)?;
+        }
         let mut manifest=live["manifest"].clone();
         if !carry.is_empty(){manifest["carry"]=json!(carry);}
         let owned=fresh_owned(&live,&measured)?;

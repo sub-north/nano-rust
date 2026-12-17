@@ -97,10 +97,24 @@ fn lower_hash(value:&Value)->bool{
 }
 
 pub(crate) fn measure(root:&Path,repo:&crate::snapshot::Repo,rules:&Value,carried:&BTreeSet<&str>,original:Option<&Value>)->Result<Value>{
+    measure_reading_source(root,repo,rules,carried,original,None)
+}
+
+pub(crate) fn measure_with_frozen_source_findings(
+    root:&Path,repo:&crate::snapshot::Repo,rules:&Value,carried:&BTreeSet<&str>,
+    proof:&crate::frozen_findings_tests::FreshFindings,
+)->Result<Value>{
+    measure_reading_source(root,repo,rules,carried,None,Some(proof))
+}
+
+fn measure_reading_source(
+    root:&Path,repo:&crate::snapshot::Repo,rules:&Value,carried:&BTreeSet<&str>,original:Option<&Value>,
+    proof:Option<&crate::frozen_findings_tests::FreshFindings>,
+)->Result<Value>{
     use std::os::windows::fs::{MetadataExt,OpenOptionsExt};
     use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
     ensure!(root.canonicalize()?==Path::new(&repo.root).canonicalize()?,"Token snapshot belongs to another repository");
-    ensure!(repo.warnings.is_empty(),"Native snapshot has findings outside the frozen measurement subset");
+    ensure!(repo.warnings.is_empty()||proof.is_some_and(|finding|finding.warnings_belong_to(repo)),"Native snapshot has findings outside the frozen measurement subset");
     ensure!(crate::discovery::WORDS["tokenizer"]==rules["tokenizer"],"Missing or changed frozen source/configuration token policy");
     let vocab=Path::new(env!("CARGO_MANIFEST_DIR")).join("../upstream/src/nanolize/tokenizer/cl100k_base.tiktoken");
     let pinned=fs::read(&vocab).context("Missing vendored reference rank file")?;

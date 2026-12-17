@@ -87,10 +87,15 @@ pub(crate) fn rebuild(
     case:&Value,saved:&Value,live:&Value,source:&Value,measured:&Value,
     manifest:Value,owned:Value,current:&Value,
 )->Result<Value>{
-    ensure!(saved.get("scopes").is_none(),"Historical replay is only proved without a saved scope rule");
+    if let Some(scope)=saved.get("scopes"){
+        if let Some(rule)=scope["rule"].as_i64().filter(|&value|value!=2){
+            anyhow::bail!("This plan says that its scopes are cut by rule {rule}. This version cuts a plan by rule 2, or as plans were cut before they said how, and by no other: any other cut would give the plan's scopes other files than its job's authors were given.");
+        }
+        anyhow::bail!("Historical replay is only proved without a saved scope rule");
+    }
     if let Some(findings)=saved.get("findings"){
         if findings.as_array().is_some_and(|rows|rows.is_empty()){anyhow::bail!("{DIFFERENT}");}
-        anyhow::bail!("Historical replay with frozen blocking findings is not implemented");
+        ensure!(current.get("findings").is_some_and(|computed|computed==findings),"Historical replay with independently unbound blocking findings is not implemented");
     }
     ensure!(measured["complete"]==true&&measured["warnings"]==json!([]),
         "Historical replay requires the controlled complete, warning-free original inventory");
@@ -107,7 +112,7 @@ pub(crate) fn rebuild(
         "name":manifest["name"],"goal":manifest["goal"],"manifest":manifest,"manifest_sha256":digest,
         // The exact saved spelling is part of replay, after the trusted
         // current source path identity was checked; the string is not opened.
-        "root":saved["root"],"git_head":live["git_head"],"complete":current["complete"],"warnings":measured["warnings"],
+        "root":saved["root"],"git_head":live["git_head"],"complete":current["complete"],"warnings":current["warnings"],
         "inventory":source,"capabilities":owned,"baseline":current["baseline"],"protected_files":live["protected_files"],
         "retain_percent":case["rate"],"locked":[],"excluded":case["excluded"],
         "steps":[step],"selection":selected,"minimum":minimum,
@@ -115,6 +120,7 @@ pub(crate) fn rebuild(
         "limitations":crate::discovery::WORDS["plan_limits"],"source_budget":current["source_budget"],
         "size_measurement":measured,"protected_configuration_files":current["protected_configuration_files"],"scope_policy":"explicit"
     });
+    if let Some(findings)=current.get("findings"){result["findings"]=findings.clone();}
     if let Some(imports)=saved.get("file_imports"){
         crate::static_cut_tests::validate_edges(imports,source)?;
         ensure!(imports==&current["file_imports"],"{DIFFERENT}");

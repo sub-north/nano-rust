@@ -43,6 +43,8 @@ mod static_es_imports_tests;
 mod rule2_scope_tests;
 #[cfg(test)]
 mod historic_replay_tests;
+#[cfg(test)]
+mod frozen_findings_tests;
 #[cfg(any(test, all(windows, feature="native-knowledge-cli")))]
 mod knowledge_envelope;
 #[cfg(test)]
