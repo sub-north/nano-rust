@@ -103,3 +103,26 @@ fn end_to_end_knowledge_actual_source_to_compiled_artifact_and_queries()->Result
     println!("PASS same-length tampered file refused by digest before any query");
     Ok(())
 }
+
+
+#[test]
+fn end_to_end_knowledge_late_verification_failure_stays_unpublished()->Result<()>{
+    let Some(data)=oracle()? else{return Ok(());};
+    let source=&data["compile_cases"][2];
+    let (_fresh,pack)=super::compile_knowledge_tests::compile(source,&data["rules"])?;
+    let checked=super::validated(&super::bytes(&pack)?)?;
+    let area=crate::knowledge_artifact_tests::RunnerArea::new()?;
+    let plot=area.child("failed-verification")?;
+    let before_trial=||->Result<()>{
+        // A fail-closed last inventory decision after staging, before commit.
+        anyhow::bail!("Injected six-file final verification refusal")
+    };
+    // Current complete path fills the final directory before the verification.
+    // This control makes that ordering observable, with the same scoped input.
+    let direct=area.write_checked_fixture("failed-verification",&checked)?;
+    ensure!(direct==plot,"The fixture requires the same controlled eventual name");
+    let refused=before_trial().expect_err("Injected late verification unexpectedly approved");
+    ensure!(refused.to_string()=="Injected six-file final verification refusal","Incorrect test fault");
+    ensure!(!plot.exists(),"Previous source-to-query writer had already exposed the final directory when late verification refused");
+    Ok(())
+}
