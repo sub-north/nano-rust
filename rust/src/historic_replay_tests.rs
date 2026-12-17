@@ -123,3 +123,21 @@ pub(crate) fn rebuild(
     ensure!(result==*saved,"{DIFFERENT}");
     Ok(result)
 }
+
+
+// A boundary witness, deliberately not advertised as a parity case.
+#[test]
+fn historic_replay_observe_unimplemented_nonempty_frozen_finding_boundary()->Result<()>{
+    let Some(data)=oracle()? else{return Ok(());};
+    let rows=data["replay_boundary"].as_array().context("Missing boundary result list")?;
+    if rows.is_empty(){return Ok(());}
+    ensure!(rows.len()==2,"Expected optional selected-out and retained controls");
+    for row in rows{
+        let saved=&row["saved_plan"];
+        let found=saved["findings"].as_array().context("Original failed to retain the blocking finding")?;
+        ensure!(found.len()==1&&found[0]["code"]=="unparsable","Expected original pinned parse blocker");
+        let err=replay(row,&data["rules"]).err().context("Unexpected native acceptance; this recorded gap is no longer accurate")?;
+        println!("OBSERVED first remaining historical replay divergence: {}; original produced a valid saved plan (complete={}); native stops: {}",row["case"],saved["complete"],err);
+    }
+    Ok(())
+}

@@ -16,10 +16,11 @@ def main():
     p.add_argument("--with-es-imports", action="store_true")
     p.add_argument("--with-rule2-partition", action="store_true")
     p.add_argument("--with-saved-replay", action="store_true")
+    p.add_argument("--with-replay-boundary",action="store_true")
     args=p.parse_args()
     repo=args.repo.resolve()
     sys.path.insert(0,str(repo/"upstream/src"))
-    from nanolize.capabilities import carried_paths, plan_capabilities, replan
+    from nanolize.capabilities import carried_paths, held_findings, plan_capabilities, replan
     from nanolize.scopes import _scopes, circles, partition
     from nanolize.knowledge import _validated_plan
     from nanolize.code_size import TOKENIZER, BINARY_ASSETS, DOCUMENT_NAMES, DOCUMENT_SUFFIXES, FREE_CATEGORIES
@@ -343,6 +344,32 @@ def main():
             except ValueError as err: replay_refusals.append({"case":title,"base_case":index,"saved_plan":bad,"upstream_error":str(err)})
             else: raise AssertionError("Original accepted a deliberately altered historical plan")
             print(f"PASS original historical replay refusal: {title}")
+    replay_boundary=[]
+    if args.with_replay_boundary:
+        assert args.with_saved_replay
+        # Independent witness of the original test_capabilities.py contract.
+        # Only an isolated copy of public source gets the malformed fixtures;
+        # the fixture is never imported, executed, rewritten or published.
+        blocked=private/"original blocking findings probe"
+        shutil.copytree(word_orig,blocked)
+        (blocked/"stubs").mkdir()
+        (blocked/"stubs"/"blocker.py").write_bytes(b"def broken(\n")
+        raw=deepcopy(word)
+        raw["capabilities"].append({"id":"stubs","label":"Optional stubs","parent":"app","paths":["stubs"]})
+        for label,exclude,expected_complete in [
+            ("optional unparseable owner not selected",["report","stubs"],True),
+            ("unparseable owner retained",["report"],False),
+        ]:
+            live=plan_capabilities(blocked,raw,excluded=exclude)
+            saved=_validated_plan(replan(live,scopes=None))
+            held=held_findings(saved)
+            assert saved["complete"]==expected_complete and len(saved["findings"])==1
+            assert saved["findings"][0]["code"]=="unparsable" and len(held)==int(not expected_complete)
+            assert saved["findings"][0]["path"]=="stubs/blocker.py"
+            replay_boundary.append(dict(case=label,root=str(blocked),raw=raw,excluded=exclude,rate=50,
+                saved_plan=saved,with_check_scope=True,with_static_cut=True,with_es_imports=True,
+                with_rule2_partition=True,with_saved_replay=True))
+            print(f"OBSERVED original accepts nonempty frozen finding: {label}; complete={saved['complete']}; held={len(held)}")
     refused=[]
     for label,carry,excluded,rate in [
         ("duplicate raw carry",["core.py","core.py"],[],50),
@@ -369,7 +396,7 @@ def main():
                 "declarations":v.declaration_suffixes,"verifier":v.verifier_files} for k,v in ECOSYSTEMS.items()}}
     args.output.parent.mkdir(parents=True,exist_ok=True)
     args.output.write_text(canonical(dict(pin="749b983b059d8ccc957b9e717709bb68a011b1b7",
-                                            cases=cases,refused=refused,saved_refusals=tampered,invalid_checks=invalid_checks,graph_refusals=graph_refusals,historical=historical,replay_refusals=replay_refusals,rules=rules))+"\n",encoding="utf-8")
+                                            cases=cases,refused=refused,saved_refusals=tampered,invalid_checks=invalid_checks,graph_refusals=graph_refusals,historical=historical,replay_refusals=replay_refusals,replay_boundary=replay_boundary,rules=rules))+"\n",encoding="utf-8")
 
 if __name__=="__main__":
     main()

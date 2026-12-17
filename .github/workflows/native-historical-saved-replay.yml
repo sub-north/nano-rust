@@ -24,7 +24,7 @@ jobs:
           New-Item -ItemType Directory -Force test-evidence | Out-Null
           python -m pip install mcp==2.3.0 tiktoken==0.12.0 *> $null
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python -B -X utf8 verification/make_selected_checks_oracle.py --with-static-cut --with-es-imports --with-rule2-partition --with-saved-replay --repo . --output target/historical-saved-replay-reference/oracle.json 2>&1 | Tee-Object test-evidence/historical-saved-replay-oracle.log
+          python -B -X utf8 verification/make_selected_checks_oracle.py --with-static-cut --with-es-imports --with-rule2-partition --with-saved-replay --with-replay-boundary --repo . --output target/historical-saved-replay-reference/oracle.json 2>&1 | Tee-Object test-evidence/historical-saved-replay-oracle.log
           $code = $LASTEXITCODE
           ./verification/proof.ps1 -Name 'Pinned original historical whole saved replay receipts' -Log test-evidence/historical-saved-replay-oracle.log -ExitCode $code -Output test-evidence/historical-saved-replay-oracle.png
           exit $code
