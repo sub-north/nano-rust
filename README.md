@@ -9,34 +9,34 @@ Ecclesiastes 1:9 (attributed to Qoheleth, the Teacher).
 
 Part of the Sub Nano family: [Rust](https://github.com/sub-north/sub-nano-rust) | [CPP](https://github.com/sub-north/sub-nano-cpp) | [Ultra](https://github.com/sub-north/sub-nano-ultra). Each repository can be used independently.
 
-This repository contains the native Rust desktop port of NVIDIA Nanolize. Its optional Zword experimental branch is a separate workstream, not the desktop app benchmark.
+Sub Nano Rust is the full Rust rewrite of [NVlabs Nanolize](https://github.com/NVlabs/nanolize), built the way Nanolize prescribes in [Nanolize Code with Agents](https://arxiv.org/abs/2612.10354) and the [Nanolize docs](https://nvlabs.github.io/nanolize/doc/). Nanolize is the guide: its run flow, scope selection and frozen behavior checks decide what is kept, what is dropped and what passes. The goal is not a desktop slice or a per-function hybrid; it is the whole Nanolize capability surface living in Rust with no Python runtime.
 
-The desktop app scans repositories, discovers source evidence, builds capability plans and renders the original [NVlabs Nanolize](https://github.com/NVlabs/nanolize) viewer without a Python installation. This branch uses a separate Helium profile and window title so it can run alongside the hybrid app.
+## Status: full rewrite in progress
 
-## Build and run on Windows
+The repository previously held a native Rust desktop port of the Nanolize viewer and planner. That port is an earlier partial attempt; its upstream checkout was removed from `main` and its history is preserved under the tag `reference/nanolize-port-main`.
 
-Use Rust with the MSVC toolchain, Visual Studio C++ build tools and Windows SDK. The window uses Helium installed under Local AppData. Git is optional for scanning and supplies the commit ID when available.
+- `rust/` — the existing Rust viewer/planner port, kept as a seed while the full rewrite replaces it.
+- `verification/` — the oracle harness and recorded results for that port.
+- The original NVlabs Nanolize source is not shipped on `main`. It remains the reference and the frozen-check oracle; the same content is kept outside the repository for harness use.
+
+## Rewrite rules
+
+Taken from the paper and the Nanolize docs:
+
+- **Checks are frozen on the original.** Behavior checks are frozen from the original implementation before any new code is written, and a firewall keeps the author away from every test. Plain code, not a model, decides what passes.
+- **Rewritten from scratch.** The Rust implementation is written fresh in an empty workspace and copies none of the original code.
+- **Nanolize decides scope.** The controller and scope selection pick which capabilities are kept or retired; the target is everything the preserved checks require, nothing more.
+- **Acceptance.** Every frozen check passes, and the rewrite lowers token cost (source plus configuration) compared with the original.
+
+## Build the current seed
+
+Use Rust with the MSVC toolchain, Visual Studio C++ build tools and Windows SDK. Git is optional for scanning and supplies the commit ID when available.
 
 ```powershell
 cargo build --release --locked --manifest-path rust/Cargo.toml
 & .\rust\target\release\sub-nano-rust.exe
 ```
 
-Run from the checkout to use **Analyze Nanolize** and **Open example**. These actions read the vendored source and sample as data. For a relocated build, keep the repository folder named `Nanolize` beside the executable to retain these actions. The original HTML, scripts, fonts and styles are embedded at compile time.
+The executable scans a repository, discovers source evidence, builds capability plans and renders the viewer without Python. See [verification](verification/README.md) for the oracle comparison suite.
 
-**Choose folder** inspects a local directory. **Open planner** creates a draft from the source paths. **Load map** accepts a schema 1 JSON map. The viewer exports decisions without executing any check or editing the repository.
-
-## Native code
-
-| Module | Responsibility |
-| --- | --- |
-| `snapshot.rs` | File boundaries, input decoding, classification, SHA-256 and limits |
-| `syntax.rs` | RustPython AST parsing, nested definitions, complexity and normalized bodies |
-| `analysis.rs` | Candidate ranking, duplicate grouping and import cycles |
-| `discovery.rs`, `node.rs` | Static evidence, Python import targets, TOML entry points and JS/TS import syntax |
-| `planner.rs`, `viewer.rs` | Schema 1 plans, cl100k token budgets, scope data and safe HTML assembly |
-| `engine.rs`, `desktop.rs` | Local API, folder picker, session lifetime and single-instance app window |
-
-The upstream Python package remains available as a test oracle and a scan target. The desktop executable has no Python bridge. See [verification](verification/README.md) for commands, results and coverage limits. The older benchmark files describe the hybrid build only.
-
-[Apache-2.0](LICENSE). This Rust port preserves the [upstream license](upstream/LICENSE), NVIDIA copyright and [embedded-font notices](upstream/src/nanolize/assets/theme-fonts-LICENSE.txt).
+[Apache-2.0](LICENSE). This rewrite preserves the upstream NVIDIA copyright and license.
