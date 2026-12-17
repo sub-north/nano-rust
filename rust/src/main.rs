@@ -1,11 +1,13 @@
 #![recursion_limit = "512"]
 #![cfg_attr(not(feature = "native-knowledge-cli"), windows_subsystem = "windows")]
 mod snapshot;
-#[cfg(all(test, windows))]
+#[cfg(all(windows, any(test, feature="native-knowledge-cli")))]
 mod knowledge_handles;
+#[cfg(all(windows, feature="native-knowledge-cli"))]
+mod knowledge_cli;
 #[cfg(all(test, windows))]
 mod knowledge_handle_tests;
-#[cfg(test)]
+#[cfg(any(test, all(windows, feature="native-knowledge-cli")))]
 mod knowledge_query;
 mod syntax;
 mod viewer;
@@ -20,13 +22,13 @@ mod node;
 mod planner;
 mod read_only_cli;
 mod strict_records;
-#[cfg(test)]
+#[cfg(any(test, all(windows, feature="native-knowledge-cli")))]
 mod knowledge_envelope;
 #[cfg(test)]
 mod knowledge_envelope_tests;
-#[cfg(test)]
+#[cfg(any(test, all(windows, feature="native-knowledge-cli")))]
 mod knowledge_privacy;
-#[cfg(test)]
+#[cfg(any(test, all(windows, feature="native-knowledge-cli")))]
 mod knowledge_directory;
 #[cfg(test)]
 mod knowledge_directory_tests;
@@ -43,13 +45,15 @@ fn request() -> Result<()> {
 }
 #[tokio::main(worker_threads = 2)]
 async fn main() {
+    #[cfg(all(windows, feature = "native-knowledge-cli"))]
+    {
+        let mut independent = std::env::args_os().skip(1);
+        if independent.next().as_deref() == Some(std::ffi::OsStr::new("knowledge-query")) {
+            std::process::exit(knowledge_cli::run(independent.collect()));
+        }
+    }
     let mut args = std::env::args().skip(1);
     let first = args.next();
-    #[cfg(feature = "native-knowledge-cli")]
-    if first.as_deref() == Some("knowledge-query") {
-        eprintln!("Native knowledge-query console adapter is not implemented");
-        std::process::exit(2);
-    }
     if let Some(command @ ("inspect" | "discover")) = first.as_deref() {
         std::process::exit(read_only_cli::run(command, args.collect()));
     }

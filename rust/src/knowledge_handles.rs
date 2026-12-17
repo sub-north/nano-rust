@@ -2,7 +2,7 @@
 // Original directory contract: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES.
 // SPDX-License-Identifier: Apache-2.0
 //
-// Windows test-only adapter. No public path reader or query is advertised.
+// Windows guarded local-volume adapter. No provider, shell, or network fallback.
 use anyhow::{Context, Result, ensure};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -17,7 +17,7 @@ use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
     FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
     FILE_SHARE_READ, FILE_TYPE_DISK, GetFileInformationByHandle, GetFileType,
-    GetFinalPathNameByHandleW,
+    GetFinalPathNameByHandleW, GetDriveTypeW,
 };
 
 const NAMES: [&str;6] = ["index.json","overview.md","capabilities.json","contracts.jsonl","relations.jsonl","evidence.jsonl"];
@@ -70,16 +70,32 @@ fn open_member(path:&Path) -> Result<(File,BY_HANDLE_FILE_INFORMATION)> {
     Ok((f,meta))
 }
 
+fn dos_device_component(name:&str) -> bool {
+    // DOS device spellings remain reserved with extensions. Windows also
+    // recognises the three superscript digits for COM/LPT names.
+    let start=name.split('.').next().unwrap_or_default().trim_end_matches(' ').to_ascii_uppercase();
+    matches!(start.as_str(),"CON"|"PRN"|"AUX"|"NUL"|"CONIN$"|"CONOUT$")
+        || start.strip_prefix("COM").or_else(||start.strip_prefix("LPT"))
+            .is_some_and(|n|matches!(n,"1"|"2"|"3"|"4"|"5"|"6"|"7"|"8"|"9"|"¹"|"²"|"³"))
+}
+
 fn validate_path(path:&Path) -> Result<()> {
     let mut components=path.components();
-    ensure!(matches!(components.next(),Some(Component::Prefix(prefix)) if matches!(prefix.kind(),Prefix::Disk(_))) &&
-        matches!(components.next(),Some(Component::RootDir)),
+    let Some(Component::Prefix(prefix))=components.next() else { anyhow::bail!("Knowledge directory must be an ordinary directory on a local drive"); };
+    let Prefix::Disk(letter)=prefix.kind() else { anyhow::bail!("Knowledge directory must be an ordinary directory on a local drive"); };
+    ensure!(matches!(components.next(),Some(Component::RootDir)),
+        "Knowledge directory must be an ordinary directory on a local drive");
+    let volume=[u16::from(letter),u16::from(b':'),u16::from(b'\\'),0];
+    // SAFETY: a terminated ASCII drive root is live for this call. A remote,
+    // removable, optical, RAM or unknown drive cannot reach any file APIs.
+    // DRIVE_FIXED is 3 per the documented GetDriveTypeW contract.
+    ensure!(unsafe{GetDriveTypeW(volume.as_ptr())}==3,
         "Knowledge directory must be an ordinary directory on a local drive");
     for component in components {
         let Component::Normal(name)=component else { anyhow::bail!("Knowledge directory must be an ordinary directory"); };
         let name=name.to_str().context("Invalid directory name")?;
         ensure!(name.chars().all(|c|c>=' ' && !r#":*?"<>|"#.contains(c)) &&
-            !name.ends_with(['.',' ']),"Knowledge directory must be an ordinary directory");
+            !name.ends_with(['.',' ']) && !dos_device_component(name),"Knowledge directory must be an ordinary directory");
     }
     Ok(())
 }

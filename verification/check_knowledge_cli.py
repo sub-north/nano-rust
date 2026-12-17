@@ -52,7 +52,7 @@ def main():
                   NANOLIZE_CODEX_DEFAULTS="disabled")
     native_env={k:v for k,v in os.environ.items() if not k.upper().startswith("PYTHON")}
     windows=os.environ["SystemRoot"]
-    native_env["PATH"]=os.pathsep.join([str(Path(windows)/"System32"),windows])
+    native_env["PATH"]=os.pathsep.join([str(Path(windows)/"System32"),windows, r"C:\Program Files\Git\cmd"])
     with TemporaryDirectory(prefix="subnano-cli-public-") as run:
         base=Path(run)
         examples=[("public package",oracle["package"]),("rich package",oracle["rich_packages"]["full"]),
@@ -126,13 +126,14 @@ def main():
         directory_link=base/"linked folder"
         directory_link.symlink_to(base/public,target_is_directory=True)
         unsafe=[str(hard),str(symlinked_file),str(directory_link),str(base/public/"notdir:stream"),
-                r"\\.\NUL",r"\\127.0.0.1\synthetic-subnano-fixture\package",str(base/public/".."/public)]
+                r"\\.\NUL",r"\\127.0.0.1\synthetic-subnano-fixture\package",str(base/public/".."/public),
+                str(base/"AUX.txt"),str(base/"CoM¹")]
         for path in unsafe:
             resp=native(["knowledge-query",path,"--json"])
             assert resp.returncode==2 and not resp.stderr,(path,resp)
             error=json.loads(resp.stdout)
             assert error["error"]=="ValueError" and "operation" not in error,(path,error)
-        print("PASS seven local-path/handle policy refusals, without returning records")
+        print("PASS nine local-path/handle policy refusals, without returning records")
 
         for rel,before in receipts.items():
             assert package_bytes(base/rel)==before,"Knowledge query modified a public fixture"

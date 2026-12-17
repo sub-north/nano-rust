@@ -69,7 +69,12 @@ fn overview(package: &Value) -> Result<String> {
     ])
 }
 
+#[cfg(test)]
 pub(crate) fn verify_files(files: &BTreeMap<String,Vec<u8>>) -> Result<()> {
+    validated_files(files).map(|_|())
+}
+
+pub(crate) fn validated_files(files: &BTreeMap<String,Vec<u8>>) -> Result<crate::knowledge_envelope::ValidatedPackage> {
     ensure!(files.len()==FILES.len()+1 && files.contains_key("index.json") &&
         FILES.iter().all(|name|files.contains_key(*name)),"Knowledge directory has missing or unexpected files");
     let total=files.values().try_fold(0usize, |count, file|count.checked_add(file.len()))
@@ -106,7 +111,7 @@ pub(crate) fn verify_files(files: &BTreeMap<String,Vec<u8>>) -> Result<()> {
     }
     ensure!(index["counts"]==Value::Object(counts),"Knowledge record counts mismatch");
     let package=Value::Object(package);
-    crate::knowledge_envelope::verify(&serde_json::to_vec(&package)?)?;
+    let validated=crate::knowledge_envelope::validated(&serde_json::to_vec(&package)?)?;
     ensure!(files["overview.md"]==overview(&package)?.as_bytes(),"Knowledge overview differs from its package");
-    Ok(())
+    Ok(validated)
 }

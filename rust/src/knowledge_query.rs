@@ -2,10 +2,12 @@
 // Original: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES.
 // SPDX-License-Identifier: Apache-2.0
 //
-// This module is test-only; no CLI/MCP dispatch or package writes.
+// Private implementation shared by validated callers; no filesystem writes.
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
-use std::{collections::BTreeSet, fs, path::PathBuf};
+use std::collections::BTreeSet;
+#[cfg(test)]
+use std::{fs, path::PathBuf};
 
 const MAX_QUERY_BYTES:usize=256*1024;
 
@@ -27,8 +29,13 @@ fn python_whitespace(c:char)->bool {
     c.is_whitespace() || matches!(c,'\u{001c}'..='\u{001f}')
 }
 
+#[cfg(test)]
 fn scoped_slice(input: &[u8], args: &Value, fold: &Value) -> Result<Value> {
     let guarded=crate::knowledge_envelope::validated(input)?;
+    slice(&guarded,args,fold)
+}
+
+pub(crate) fn slice(guarded: &crate::knowledge_envelope::ValidatedPackage, args: &Value, fold: &Value) -> Result<Value> {
     let package=guarded.validated_records();
     let args=args.as_object().context("Invalid knowledge query arguments")?;
     ensure!(args.keys().all(|k|matches!(k.as_str(),"limit"|"capability_id"|"query")),"Invalid knowledge query arguments");
@@ -153,6 +160,7 @@ fn scoped_slice(input: &[u8], args: &Value, fold: &Value) -> Result<Value> {
     Ok(result)
 }
 
+#[cfg(test)]
 fn fixture_paths() -> Result<Option<(PathBuf,PathBuf)>> {
     let oracle=std::env::var_os("SUB_NANO_KNOWLEDGE_ORACLE");
     let casefold=std::env::var_os("SUB_NANO_CASEFOLD_ORACLE");
