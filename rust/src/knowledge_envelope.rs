@@ -264,3 +264,19 @@ pub(crate) fn verify(input: &[u8]) -> Result<()> {
     text(&package["overview"],8000,"overview")?;
     Ok(())
 }
+
+
+#[cfg(test)]
+#[test]
+fn native_knowledge_text_matches_upstream_disclosure_decisions() {
+    let data: serde_json::Value = serde_json::from_str(include_str!(
+        "../../verification/fixtures/nvidia-knowledge-privacy-reference.json"
+    )).unwrap();
+    let mut mismatches=Vec::new();
+    for row in data["texts"].as_array().unwrap() {
+        if text(&row["text"], 8000, "knowledge text").is_err() != !row["error"].is_null() {
+            mismatches.push(row["name"].as_str().unwrap());
+        }
+    }
+    assert!(mismatches.is_empty(), "Text guard accepted cases the pinned upstream refuses: {mismatches:?}");
+}
