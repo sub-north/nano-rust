@@ -11,26 +11,159 @@ fn oracle()->Result<Option<Value>>{
     Ok(Some(result))
 }
 
-fn projection(case:&Value,_rules:&Value)->Result<Value>{
-    // Baseline: actual existing desktop planner (not invented fixture results)
-    // always selects all and has no actual scope-dependent carry measurement.
-    let root=Path::new(case["root"].as_str().context("Invalid controlled folder")?);
-    let repo=crate::snapshot::read(root,".")?;
-    let html=crate::planner::render(&repo,&case["raw"])?;
-    let (_,tail)=html.split_once(r#"<script id="nanolize-data" type="application/json">"#).context("Missing desktop plan")?;
-    let (payload,_)=tail.split_once("</script>").context("Unclosed desktop plan")?;
-    let result=crate::strict_records::parse(payload.as_bytes(),16*1024*1024)?;
-    let plan=&result["plan"];
-    let mut budget=plan["source_budget"].clone();
-    for key in ["kind","target_lines","actual_lines"] {
-        budget.as_object_mut().unwrap().remove(key);
+
+// Test-only composition from fresh observations; not a replacement for the
+// original planner's full graph/check, findings, import, or output contracts.
+use std::{collections::{BTreeMap,BTreeSet},os::windows::fs::MetadataExt};
+
+fn carry_input(root:&Path, raw:&Value, repo:&crate::snapshot::Repo, source:&Value)->Result<BTreeSet<String>>{
+    let Some(list)=raw.get("carry") else {return Ok(BTreeSet::new());};
+    if list.is_null(){return Ok(BTreeSet::new());}
+    let plain_error="Manifest carry must list distinct relative file paths of the original";
+    let list=list.as_array().context(plain_error)?;
+    // The public reference's cap equals the snapshot count bound. This
+    // particular projection does not advertise arbitrary giant manifests.
+    ensure!(list.len()<=10000,plain_error);
+    let mut unique=BTreeSet::new();
+    for entry in list {
+        let name=entry.as_str().context(plain_error)?;
+        ensure!(!name.is_empty()&&!name.contains(['\0','\\',':'])&&
+            (name=="."||!name.split('/').any(|part|matches!(part,""|"."|"..")))&&unique.insert(name.to_owned()),plain_error);
     }
-    let raw=plan["manifest"].get("carry").cloned().unwrap_or(json!([]));
-    Ok(json!({"selection":plan["selection"],"baseline":plan["baseline"],"source_budget":plan["source_budget"],
-         "complete":plan["complete"],"warnings":plan["warnings"],"protected_configuration_files":plan["protected_configuration_files"],
-         "author_budget":budget,"carried_paths":raw,"carried_paths_measured":raw,"normalized_carry":raw}))
+    for entry in list {
+        let name=entry.as_str().unwrap();
+        let row=repo.rows.iter().find(|row|row.path==name);
+        ensure!(!(source.get(name).is_none()&&row.is_some_and(|item|item.test)),
+            "Manifest carry cannot name a test file (tests stay the verifier's): {name}");
+        // The snapshot does not list either ignored or linked paths as
+        // ordinary files. Use the pinned _carried_in refusal before rereading
+        // a missing/reparse path under the live reviewed root.
+        ensure!(row.is_some(),"Manifest carry names no ordinary file of the reviewed original (a file that is ignored, generated or reached through a symbolic link cannot be carried): {name}");
+        let mut cursor=root.to_path_buf();
+        let reject=||format!("Manifest carry names no ordinary file of the original: {name}");
+        for part in name.split('/') {
+            cursor.push(part);
+            let info=fs::symlink_metadata(&cursor).with_context(||reject())?;
+            ensure!(info.file_attributes()&0x400==0,"{}",reject());
+        }
+        ensure!(fs::symlink_metadata(&cursor).with_context(||reject())?.is_file(),"{}",reject());
+    }
+    Ok(unique)
 }
 
+fn coverage(selector:&str,name:&str)->bool {
+    let selector=selector.strip_prefix("./").unwrap_or(selector).trim_end_matches('/');
+    selector=="."||name==selector||name.strip_prefix(selector).is_some_and(|tail|!selector.is_empty()&&tail.starts_with('/'))
+}
+
+fn projection(case:&Value,rules:&Value)->Result<Value>{
+    let root=Path::new(case["root"].as_str().context("Invalid controlled folder")?);
+    let raw=&case["raw"];
+    let repo=crate::snapshot::read(root,".")?;
+    let source=repo.inventory();
+    let carry=carry_input(root,raw,&repo,&source)?;
+    let rate=&case["rate"];
+    let numeric=rate.as_f64().filter(|v|v.is_finite()&&(0.0..=100.0).contains(v))
+        .context("retain_percent must be a finite number between 0 and 100")?;
+    ensure!(numeric>0.0,"A rewrite source target must be greater than 0 percent");
+    let mut ownership_manifest=raw.clone();
+    ownership_manifest.as_object_mut().context("Missing ordinary manifest")?.shift_remove("carry");
+    let live=crate::live_ownership_tests::desktop_value(root,&ownership_manifest)?;
+    ensure!(live["inventory"]==source,"The plain live ownership report lost or changed a measured inventory path");
+
+    // Reuse the exact native production-path snapshot and already tested token
+    // receipt. Do not consult any original plan fields or desktop budget.
+    let carry_refs=carry.iter().map(String::as_str).collect::<BTreeSet<_>>();
+    let measured=crate::token_measurement_tests::measure(root,&repo,rules,&carry_refs,None)?;
+    if let Some(expected)=case.get("expected_measurement") {
+        ensure!(&measured==expected,"Fresh native measurement differs from the original receipt");
+    }
+    if let Some(expected)=case.get("expected_inventory"){
+        ensure!(&source==expected,"Native live production source inventory differs from pinned output");
+    }
+    let rows=live["capabilities"].as_array().context("Missing native live ownership")?;
+    if let Some(expected)=case.get("original_ownership") {
+        let projection=rows.iter().map(|row|json!({"id":row["id"],"paths":row["paths"],"files":row["files"]})).collect::<Vec<_>>();
+        ensure!(Value::Array(projection)==*expected,"Live Rust ownership differs from pinned output");
+    }
+
+    let mut selected=crate::frozen_inventory_tests::selection(&live,case.get("excluded"))?;
+    let projected=selected.as_object_mut().context("Invalid selected projection")?;
+    projected.shift_remove("protected_files");
+    let list=|value:&Value|->Result<BTreeSet<String>>{
+        value.as_array().context("Missing selected list")?.iter().map(|item|
+            Ok(item.as_str().context("Invalid selected item")?.to_owned())).collect()
+    };
+    let removed=list(&projected["removed"])?;
+    let retained=list(&projected["retained_files"])?;
+    let mut owned=BTreeSet::new();
+    let mut removed_owned=BTreeSet::new();
+    let mut selectors=BTreeMap::new();
+    for row in rows{
+        let id=row["id"].as_str().context("Missing ownership identifier")?;
+        let files=list(&row["files"])?;
+        if removed.contains(id){removed_owned.extend(files.iter().cloned());}
+        owned.extend(files);
+        selectors.insert(id,list(&row["paths"])?);
+    }
+    let modern=case["carry_follows_selection"].as_bool().unwrap_or(true);
+    let mut left_out=BTreeSet::new();
+    if modern{
+        for name in carry.iter(){
+            if removed_owned.contains(name)&&!retained.contains(name){
+                left_out.insert(name.clone());
+            } else if !owned.contains(name) {
+                let holders=selectors.iter().filter(|(_,paths)|paths.iter().any(|selector|coverage(selector,name)))
+                    .map(|(id,_)|*id).collect::<Vec<_>>();
+                if !holders.is_empty()&&holders.iter().all(|holder|removed.contains(*holder)){
+                    left_out.insert(name.clone());
+                }
+            }
+        }
+    }
+    let carried=carry.difference(&left_out).cloned().collect::<BTreeSet<_>>();
+    let omitted=measured["excluded_files"].as_object().context("Missing exclusion receipt")?;
+    let with_measured=carried.iter().chain(omitted.iter().filter_map(|(path,item)|
+        (item["category"]=="carried"&&!left_out.contains(path)).then_some(path))).cloned().collect::<BTreeSet<_>>();
+
+    let measurement=measured["inventory"].as_object().context("Missing native file-token receipt")?;
+    let listed=source.as_object().context("Missing live source paths")?;
+    let original_lines=listed.values().try_fold(0u64,|total,row|{
+        total.checked_add(row["lines"].as_u64().context("Invalid live line count")?).context("Live line total overflow")
+    })?;
+    let selected_lines=projected["source_lines"].as_u64().context("Invalid selected line count")?;
+    let selected_source=retained.iter().try_fold(0u64,|total,path|{
+        total.checked_add(measurement.get(path).and_then(|row|row["tokens"].as_u64()).unwrap_or(0))
+            .context("Selected source token total overflow")
+    })?;
+    let config=measured["configuration_tokens"].as_u64().context("Invalid configuration totals")?;
+    let selected_total=selected_source.checked_add(config).context("Selected token total overflow")?;
+    let baseline_total=measured["total_tokens"].as_u64().context("Missing measured token baseline")?;
+    projected.insert("step".into(),json!(0));
+    projected.insert("retained_percent".into(),json!(if baseline_total==0{100.0}else{(100*selected_total) as f64/baseline_total as f64}));
+    projected.insert("source_retained_percent".into(),json!(if original_lines==0{100.0}else{(100*selected_lines) as f64/original_lines as f64}));
+    projected.insert("source_tokens".into(),json!(selected_source));
+    projected.insert("configuration_tokens".into(),json!(config));
+    projected.insert("total_tokens".into(),json!(selected_total));
+    projected.insert("removed_now".into(),json!(removed));
+    projected.insert("reason".into(),crate::discovery::WORDS["selection_reason"].clone());
+    if !left_out.is_empty(){projected.insert("carry_left_out".into(),json!(left_out));}
+    let author=json!({"metric":"tokens","baseline_tokens":baseline_total,
+        "target_tokens":(baseline_total as f64*numeric/100.0).floor() as u64,
+        "target_percent":rate,"tokenizer":measured["tokenizer"],"estimate_only":true,"policy":"advisory"});
+    let mut budget=author.clone();
+    budget["kind"]=json!("rewrite_target");
+    budget["target_lines"]=json!(original_lines as f64*numeric/100.0);
+    budget["actual_lines"]=Value::Null;
+    let config_paths=measurement.iter().filter_map(|(path,item)|
+        (item["category"]=="configuration").then_some(path)).collect::<BTreeSet<_>>();
+    let baseline=json!({"source_files":listed.len(),"source_lines":original_lines,
+        "source_tokens":measured["source_tokens"],"configuration_tokens":config,"total_tokens":baseline_total,
+        "tokenizer":measured["tokenizer"],"metric":"tokens","complete":measured["complete"]});
+    Ok(json!({"selection":selected,"source_budget":budget,"baseline":baseline,
+        "protected_configuration_files":config_paths,"complete":measured["complete"],"warnings":measured["warnings"],
+        "author_budget":author,"carried_paths":carried,"carried_paths_measured":with_measured,"normalized_carry":carry}))
+}
 #[test]
 fn selected_carry_budget_original_public_raw_scopes_match()->Result<()>{
     let Some(data)=oracle()? else {return Ok(());};

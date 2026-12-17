@@ -30,7 +30,7 @@ fn live_relative(root:&Path, raw:&str)->Result<String> {
     }
     Ok(if parts.is_empty() {".".into()} else {parts.join("/")})
 }
-fn desktop_value(root:&Path,raw:&Value)->Result<Value> {
+pub(crate) fn desktop_value(root:&Path,raw:&Value)->Result<Value> {
     let repo=crate::snapshot::read(root,".")?;
     let available=repo.inventory();
     let files=available.as_object().context("Missing live source inventory")?;

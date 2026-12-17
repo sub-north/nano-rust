@@ -96,7 +96,7 @@ fn lower_hash(value:&Value)->bool{
     value.as_str().is_some_and(|digest|digest.len()==64&&digest.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)))
 }
 
-fn measure(root:&Path,repo:&crate::snapshot::Repo,rules:&Value,carried:&BTreeSet<&str>,original:Option<&Value>)->Result<Value>{
+pub(crate) fn measure(root:&Path,repo:&crate::snapshot::Repo,rules:&Value,carried:&BTreeSet<&str>,original:Option<&Value>)->Result<Value>{
     use std::os::windows::fs::{MetadataExt,OpenOptionsExt};
     use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
     ensure!(root.canonicalize()?==Path::new(&repo.root).canonicalize()?,"Token snapshot belongs to another repository");
