@@ -1,0 +1,61 @@
+name: Native knowledge query exact comparisons
+on:
+  push:
+    branches: ['parity/native-knowledge-query']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Generate actual pinned upstream reference and full case fold
+        shell: bash
+        run: |
+          mkdir -p test-evidence
+          python3 -m venv .venv
+          .venv/bin/python -m pip install 'mcp>=2.3,<3' 'tiktoken==0.12.0' pillow
+          code=0
+          .venv/bin/python verification/make_knowledge_contract_cases.py --repo . --output test-evidence/knowledge-contract-cases.json >test-evidence/oracle.log 2>&1 || code=$?
+          if test "$code" -eq 0; then
+            .venv/bin/python verification/make_knowledge_casefold_table.py test-evidence/casefold.json >>test-evidence/oracle.log 2>&1 || code=$?
+          fi
+          cat test-evidence/oracle.log
+          .venv/bin/python verification/proof.py --title 'Pinned knowledge retrieval oracle' --source 'GitHub Actions Ubuntu reference' --exit-code "$code" test-evidence/oracle.log test-evidence/oracle.png
+          exit "$code"
+      - name: Retain reference cases, casefold data and evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: reference-knowledge-query
+          path: test-evidence/
+  native:
+    runs-on: windows-latest
+    needs: reference
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Get independently produced pinned reference data
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: reference-knowledge-query
+          path: reference-output
+      - name: Compare private Rust retrieval at its validated boundary
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          New-Item -ItemType Directory -Force test-evidence | Out-Null
+          $env:SUB_NANO_KNOWLEDGE_ORACLE = (Resolve-Path reference-output/knowledge-contract-cases.json).Path
+          $env:SUB_NANO_CASEFOLD_ORACLE = (Resolve-Path reference-output/casefold.json).Path
+          cargo test --locked --release --manifest-path rust/Cargo.toml -- --nocapture 2>&1 | Tee-Object test-evidence/native-query.log
+          $code = $LASTEXITCODE
+          ./verification/proof.ps1 -Name 'Internal Rust knowledge retrieval vs pinned upstream' -Log test-evidence/native-query.log -ExitCode $code -Output test-evidence/native-query.png
+          exit $code
+      - name: Retain actual test log and PNG
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-knowledge-query-evidence
+          path: test-evidence/

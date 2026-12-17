@@ -5,6 +5,8 @@ mod snapshot;
 mod knowledge_handles;
 #[cfg(all(test, windows))]
 mod knowledge_handle_tests;
+#[cfg(test)]
+mod knowledge_query;
 mod syntax;
 mod viewer;
 
