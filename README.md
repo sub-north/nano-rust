@@ -1,4 +1,15 @@
-# Nano Rust · native test branch
+# SubNV-Rust
+![SubNV: black, deep purple, and metallic silver](docs/subnv-banner.svg)
+
+**Beyond language. Driven by evidence.**
+
+> There is nothing new under the sun.
+
+Ecclesiastes 1:9 (attributed to Qoheleth, the Teacher).
+
+Part of the SubNV family: [Rust](https://github.com/sub-north/SubNV-Rust) | [CPP](https://github.com/sub-north/SubNV-CPP) | [Ultra](https://github.com/sub-north/SubNV-Ultra). Each repository can be used independently.
+
+This repository contains the native Rust desktop port of NVIDIA Nanolize. Its optional Zword experimental branch is a separate workstream, not the desktop app benchmark.
 
 The desktop app scans repositories, discovers source evidence, builds capability plans and renders the original [NVlabs Nanolize](https://github.com/NVlabs/nanolize) viewer without a Python installation. This branch uses a separate Helium profile and window title so it can run alongside the hybrid app.
 
@@ -8,7 +19,7 @@ Use Rust with the MSVC toolchain, Visual Studio C++ build tools and Windows SDK.
 
 ```powershell
 cargo build --release --locked --manifest-path rust/Cargo.toml
-& .\rust\target\release\nanolize-desktop.exe
+& .\rust\target\release\subnv-rust.exe
 ```
 
 Run from the checkout to use **Analyze Nanolize** and **Open example**. These actions read the vendored source and sample as data. For a relocated build, keep the repository folder named `Nanolize` beside the executable to retain these actions. The original HTML, scripts, fonts and styles are embedded at compile time.
@@ -28,4 +39,4 @@ Run from the checkout to use **Analyze Nanolize** and **Open example**. These ac
 
 The upstream Python package remains available as a test oracle and a scan target. The desktop executable has no Python bridge. See [verification](verification/README.md) for commands, results and coverage limits. The older benchmark files describe the hybrid build only.
 
-[Apache 2.0 license](LICENSE)
+[Apache-2.0](LICENSE). This Rust port preserves the [upstream license](upstream/LICENSE), NVIDIA copyright and [embedded-font notices](upstream/src/nanolize/assets/theme-fonts-LICENSE.txt).
