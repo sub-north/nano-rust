@@ -225,3 +225,66 @@ pub fn discover(repo: &Repo) -> Value {
     }
     result
 }
+
+/// Select only inventoried Python source. Return upstream-shaped hints, never execute them.
+pub fn select_entrypoints(repo: &Repo, result: &mut Value, entries: &Value) -> anyhow::Result<()> {
+    use anyhow::{Context, ensure};
+    use std::path::{Component, Path};
+
+    let entries = entries.as_array().context("entrypoints must be a list of nonempty strings")?;
+    let mut selected = Vec::<String>::new();
+    let mut seen = BTreeSet::new();
+    for entry in entries {
+        let raw = entry.as_str().filter(|name| !name.is_empty()).context("entrypoints must be a list of nonempty strings")?;
+        ensure!(!raw.contains(['\0', '\\']), "Capability paths must be nonempty repository-relative paths");
+        let path = Path::new(raw);
+        ensure!(
+            path.components().all(|part| matches!(part, Component::CurDir | Component::Normal(_))),
+            "Capability paths must remain inside the repository"
+        );
+        let mut absolute = Path::new(&repo.root).to_path_buf();
+        let mut parts = Vec::new();
+        for part in path.components() {
+            if let Component::Normal(part) = part {
+                absolute.push(part);
+                parts.push(part.to_str().context("Invalid entrypoint path")?);
+                let info = absolute.symlink_metadata()
+                    .with_context(|| format!("Capability path does not exist in the repository: {raw}"))?;
+                ensure!(
+                    !info.file_type().is_symlink(),
+                    "Capability selectors cannot follow symbolic links: {raw}"
+                );
+            }
+        }
+        let name = parts.join("/");
+        ensure!(
+            name.ends_with(".py") && result["inventory"].get(&name).is_some(),
+            "Selected entrypoints must be inventoried Python source files"
+        );
+        ensure!(seen.insert(name.clone()), "Entrypoints cannot contain duplicates after normalization");
+        selected.push(name);
+    }
+    if selected.is_empty() {
+        return Ok(());
+    }
+    let (_, names) = modules(repo);
+    let mut hints = Vec::with_capacity(selected.len());
+    for path in &selected {
+        let facts = repo.rows.iter().find(|entry| &entry.path == path).and_then(|entry| entry.facts.as_ref());
+        let relative = facts.is_some_and(|facts| facts.imports.iter().any(|record| record["level"] != 0));
+        let argv = match names.get(path).filter(|_| relative) {
+            Some(module) => json!(["python", "-B", "-m", module, "--help"]),
+            None => json!(["python", "-B", path, "--help"]),
+        };
+        hints.push(json!({
+            "path":path,
+            "argv": argv,
+            "authorization_required": true,
+            "executed": false,
+            "reason":"Review this entrypoint and authorize its argv before execution. Module invocation may require installing the project. --help support is unverified and may have import-time side effects."
+        }));
+    }
+    result["entrypoints"]["selected"] = json!(selected);
+    result["smoke_hints"] = json!(hints);
+    Ok(())
+}

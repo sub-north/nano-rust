@@ -174,20 +174,19 @@ def check():
     (output/"self-inspection.json").write_text(json.dumps(stats,indent=2),encoding="utf-8")
     original = planner("Nanolize",engine,json.loads((here/"self-map.json").read_text()))
     compare("Nanolize standalone discovery action", discovery, rust("discover", engine))
-    for label, command, arguments, expected, status, raw in (
-        ("Bundled example inspect", "inspect", [str(example), "--limit", "1", "--json"], inspect_repository(example, limit=1), 0, True),
-        ("Bundled example discover", "discover", [str(example), "--json"], discover_capabilities(example), 0, True),
-        ("Default discovery on Nanolize source", "discover", [str(engine)], discovery, 0, True),
-        ("Scoped inspection on real source", "inspect", [str(engine), "--scope", "strategies", "--json"], inspect_repository(engine, "strategies"), 0, True),
-        ("Unsupported explicit entrypoint", "discover", [str(example), "--entrypoint", "example.py", "--json"], None, 2, False),
+    for label, command, arguments, expected, status in (
+        ("Bundled example inspect", "inspect", [str(example), "--limit", "1", "--json"], inspect_repository(example, limit=1), 0),
+        ("Bundled example discover", "discover", [str(example), "--json"], discover_capabilities(example), 0),
+        ("Default discovery on Nanolize source", "discover", [str(engine)], discovery, 0),
+        ("Scoped inspection on real source", "inspect", [str(engine), "--scope", "strategies", "--json"], inspect_repository(engine, "strategies"), 0),
+        ("Explicit discovery entrypoints", "discover", [str(example), "--entrypoint", "./report.py", "--entrypoint=core.py", "--json"], discover_capabilities(example, entrypoints=["./report.py", "core.py"]), 0),
+        ("Discovery entrypoint path traversal", "discover", [str(example), "--entrypoint", "../outside.py", "--json"], {"schema_version": 1, "error":"ValueError", "message":"Capability paths must remain inside the repository"}, 2),
+        ("Repeated normalized discovery entrypoint", "discover", [str(example), "--entrypoint", "./core.py", "--entrypoint", "core.py", "--json"], {"schema_version": 1, "error":"ValueError", "message":"Entrypoints cannot contain duplicates after normalization"}, 2),
     ):
         result = run_native([command, *arguments], b"")
         if result.returncode != status:
             raise AssertionError(f"{label}: expected exit {status}, got {result.returncode}: {result.stderr!r}")
-        if raw:
-            compare(label, expected, json.loads(result.stdout))
-        else:
-            compare(label, True, b"not yet supported" in result.stderr)
+        compare(label, expected, json.loads(result.stdout))
     # Compare the file exported from the native renderer with the Python reference.
     saved_plan = output / "self-plan.html"
     saved_plan.write_bytes(rust("plan",engine,manifest=json.loads((here/"self-map.json").read_text()))["html"].encode())

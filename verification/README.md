@@ -32,9 +32,9 @@ The first optional argument overrides the executable and the second sets the out
 ## Read-only CLI parity
 
 The native executable accepts `inspect [PATH] [--scope DIR] [--limit N] [--json]` and
-`discover [PATH] [--json]`. Both map to the read-only Rust engine without invoking Python or target
+`discover [PATH] [--entrypoint PYFILE]... [--json]`. Both map to the read-only Rust engine without invoking Python or target
 code. The `--json` stdin protocol and no-argument desktop launch remain unchanged. Direct discovery
-currently supports automatic entrypoints only and rejects explicit `--entrypoint` selections.
+supports automatic entrypoints and explicit inventoried Python paths. The latter are validated and returned as unexecuted review hints, including for repeated selections.
 The comparison harness exercises these commands using the published upstream example and
 Nanolize source in addition to inspecting the existing JSON protocol.
 

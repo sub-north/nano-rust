@@ -8,7 +8,7 @@ use std::{io::Write, path::{Path, PathBuf}};
 
 const HELP: &str = "\
 Usage: sub-nano-rust inspect [PATH] [--scope DIR] [--limit N] [--json]
-       sub-nano-rust discover [PATH] [--json]
+       sub-nano-rust discover [PATH] [--entrypoint PYFILE]... [--json]
 
 Read-only commands. They do not import or execute target code.";
 
@@ -25,7 +25,7 @@ pub fn run(command: &str, args: Vec<String>) -> i32 {
 }
 
 fn write_result(command: &str, args: &[String], stdout: &mut impl Write, stderr: &mut impl Write) -> Result<i32> {
-    let (path, scope, limit, raw) = match parse(command, args) {
+    let (path, scope, limit, raw, entrypoints) = match parse(command, args) {
         Ok(None) => {
             writeln!(stdout, "{HELP}")?;
             return Ok(0);
@@ -37,7 +37,7 @@ fn write_result(command: &str, args: &[String], stdout: &mut impl Write, stderr:
         }
     };
     let report = crate::engine::operate(Path::new("."), command, json!({
-        "path": path, "scope": scope, "limit": limit,
+        "path": path, "scope": scope, "limit": limit, "entrypoints": entrypoints,
     }));
     let report = match report {
         Ok(value) => value,
@@ -63,13 +63,14 @@ fn write_result(command: &str, args: &[String], stdout: &mut impl Write, stderr:
     Ok(if report["complete"].as_bool().unwrap_or(false) { 0 } else { 2 })
 }
 
-type Args = (PathBuf, String, i64, bool);
+type Args = (PathBuf, String, i64, bool, Vec<String>);
 
 fn parse(command: &str, args: &[String]) -> Result<Option<Args>> {
     let mut positional = None;
     let mut scope = ".".to_owned();
     let mut limit = 20;
     let mut raw = false;
+    let mut entrypoints = Vec::new();
     let mut literal = false;
     let mut args = args.iter();
     while let Some(option) = args.next() {
@@ -87,7 +88,10 @@ fn parse(command: &str, args: &[String]) -> Result<Option<Args>> {
                     limit = inline.or_else(|| args.next().map(String::as_str)).context("--limit requires an integer")?.parse().context("--limit requires an integer")?;
                     continue;
                 }
-                "--entrypoint" if command == "discover" => bail!("Explicit entrypoint selection is not yet supported by native discovery"),
+                "--entrypoint" if command == "discover" => {
+                    entrypoints.push(inline.or_else(|| args.next().map(String::as_str)).context("--entrypoint requires an inventoried Python path")?.to_owned());
+                    continue;
+                }
                 _ if option.starts_with('-') => bail!("Unrecognized argument: {option}"),
                 _ => (),
             }
@@ -96,7 +100,7 @@ fn parse(command: &str, args: &[String]) -> Result<Option<Args>> {
         positional = Some(option);
     }
     let path = std::path::absolute(positional.map_or(".", String::as_str))?;
-    Ok(Some((path, scope, limit, raw)))
+    Ok(Some((path, scope, limit, raw, entrypoints)))
 }
 
 fn write_inspection(out: &mut impl Write, report: &Value) -> Result<()> {

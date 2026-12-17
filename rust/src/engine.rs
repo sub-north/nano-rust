@@ -135,7 +135,11 @@ pub fn operate(app: &Path, action: &str, mut data: Value) -> Result<Value> {
         return Ok(json!({"manifest":map,"html":html}));
     }
     if action == "discover" {
-        return Ok(discovery::discover(&repo));
+        let mut result = discovery::discover(&repo);
+        if let Some(entries) = data.get("entrypoints") {
+            discovery::select_entrypoints(&repo, &mut result, entries)?;
+        }
+        return Ok(result);
     }
     let report = inspect(&repo.snapshot()?, limit);
     if action == "inspect" {
