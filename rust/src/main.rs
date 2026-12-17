@@ -29,6 +29,8 @@ mod frozen_inventory_tests;
 mod live_ownership_tests;
 #[cfg(test)]
 mod token_measurement_tests;
+#[cfg(test)]
+mod selected_carry_budget_tests;
 #[cfg(any(test, all(windows, feature="native-knowledge-cli")))]
 mod knowledge_envelope;
 #[cfg(test)]

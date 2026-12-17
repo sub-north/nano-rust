@@ -1,0 +1,110 @@
+"""Capture the upstream selected carry and budgets using real raw public manifests."""
+import argparse
+from copy import deepcopy
+import json
+from pathlib import Path
+import shutil
+import sys
+from tempfile import mkdtemp
+
+def main():
+    p=argparse.ArgumentParser()
+    p.add_argument("--repo",type=Path,required=True)
+    p.add_argument("--output",type=Path,required=True)
+    args=p.parse_args()
+    repo=args.repo.resolve()
+    sys.path.insert(0,str(repo/"upstream/src"))
+    from nanolize.capabilities import _validated_plan, carried_paths, plan_capabilities
+    from nanolize.code_size import TOKENIZER, BINARY_ASSETS, DOCUMENT_NAMES, DOCUMENT_SUFFIXES, FREE_CATEGORIES
+    from nanolize.ecosystems import ECOSYSTEMS
+    from nanolize.records import canonical
+    from nanolize.repository import SOURCE_SUFFIXES, MODULE_SUFFIXES, AGENT_DIRECTORIES
+    from nanolize.rewrite import AGENT_FILES, TOP_TOOL_DIRECTORIES, TOP_TOOL_FILES
+    from nanolize.rewrite_policy import author_budget
+    from nanolize.verification import LAUNCHER_CONFIG_NAMES
+
+    public=repo/"upstream/examples"
+    word_orig=public/"capability_project"
+    shape_orig=public/"structure_index"
+    word=json.loads((word_orig/"capabilities.json").read_text(encoding="utf-8"))
+    shapes=json.loads((shape_orig/"capabilities.json").read_text(encoding="utf-8"))
+    private=Path(mkdtemp(prefix="subnano-selected-budget-"))
+    word_ed=private/"word fixture"
+    shape_ed=private/"shapes fixture"
+    shutil.copytree(word_orig,word_ed)
+    shutil.copytree(shape_orig/"project",shape_ed)
+    (word_ed/"carry.csv").write_bytes(b"kind,value\noutside,one\n")
+    (shape_ed/"shapes"/"native"/"lookup.csv").write_bytes(b"key,value\nnon-source,2\n")
+    (shape_ed/"shapes"/"native"/"ordinary.csv").write_bytes(b"keep configuration token accounting\n")
+    (shape_ed/"external.csv").write_bytes(b"name,data\noutside,keep\n")
+    (word_ed/"redirect.csv").symlink_to(word_ed/"carry.csv")
+    carry_word=deepcopy(word)
+    carry_word["carry"]=["shared.py","carry.csv","report.py"]
+    carry_shapes=deepcopy(shapes)
+    carry_shapes["capabilities"][5]["paths"]=["./shapes/native/","scripts/build.sh"]
+    carry_shapes["carry"]=["shapes/native/lookup.csv","shapes/native/area.cpp","external.csv"]
+    overlap=deepcopy(carry_shapes)
+    overlap["capabilities"][1]["paths"].append("shapes/native")
+    empty=private/"empty zero-token project"
+    empty.mkdir()
+    (empty/"empty.py").touch()
+    minimal={"schema_version":1,"name":"Empty receipt probe","goal":"Retain a single empty declaration stub",
+             "capabilities":[{"id":"core","label":"Keep empty stub","paths":["empty.py"],"required":True}],"checks":[]}
+
+    def canonical_failure(raw,root,exclude,rate):
+        try: plan_capabilities(root,raw,excluded=exclude,retain_percent=rate)
+        except ValueError as problem: return str(problem)
+        raise AssertionError("Pinned original accepted undeclared test refusal")
+
+    cases=[]
+    for label,root,raw,excluded,rate,modern,left in [
+        ("unmodified Word-count",word_orig,word,["report"],50,True,[]),
+        ("unmodified Shapes",shape_orig/"project",shapes,["native"],33.25,True,[]),
+        ("carried source leaves its optional owner",word_ed,carry_word,["report"],37.5,True,["report.py"]),
+        ("legacy explicit carry retains optional original",word_ed,carry_word,["report"],37.5,False,[]),
+        ("source and non-source resource follow removed directory",shape_ed,carry_shapes,["native"],61.25,True,
+            ["shapes/native/area.cpp","shapes/native/lookup.csv"]),
+        ("overlap leaves non-source and source carried through another owner",shape_ed,overlap,["native"],61.25,True,[]),
+        ("zero-token source and full retention",empty,minimal,[],80,True,[]),
+    ]:
+        plan=plan_capabilities(root,raw,excluded=excluded,retain_percent=rate,_carry_follows_selection=modern)
+        valid=_validated_plan(plan)
+        assert valid["selection"].get("carry_left_out",[])==left,(label,valid["selection"])
+        result={key:valid[key] for key in ("selection","source_budget","baseline","protected_configuration_files","complete","warnings")}
+        result.update(author_budget=author_budget(valid),carried_paths=carried_paths(valid),
+                      carried_paths_measured=carried_paths(valid,measured=True),
+                      normalized_carry=valid["manifest"].get("carry",[]))
+        cases.append(dict(case=label,root=str(root),raw=raw,excluded=excluded,rate=rate,carry_follows_selection=modern,
+                          expected=result,expected_inventory=valid["inventory"],expected_measurement=valid["size_measurement"],
+                          original_ownership=[{k:v for k,v in row.items() if k in ("id","paths","files")} for row in plan["capabilities"]]))
+        print(f"PASS pinned {label}; left_out={left}; source={valid['selection']['source_tokens']}; "
+              f"configuration={valid['selection']['configuration_tokens']}; target={valid['source_budget']['target_tokens']}")
+    refused=[]
+    for label,carry,excluded,rate in [
+        ("duplicate raw carry",["core.py","core.py"],[],50),
+        ("nonnormal carry",["./core.py"],[],50),
+        ("test is not carry",["tests/check_core.py"],[],50),
+        ("missing ordinary carry",["no-such-carry.csv"],[],50),
+        ("linked carry",["redirect.csv"],[],50),
+        ("boolean percentage",[],[],True),
+        ("zero percentage",[],[],0),
+        ("percentage above 100",[],[],101),
+        ("removal of protected dependency",[],["shared"],50),
+    ]:
+        bad=deepcopy(word)
+        bad["carry"]=carry
+        refusal=canonical_failure(bad,word_ed,excluded,rate)
+        refused.append(dict(case=label,root=str(word_ed),raw=bad,excluded=excluded,rate=rate,upstream_error=refusal))
+        print(f"PASS pinned exact refusal: {label}")
+    rules={"source":sorted(SOURCE_SUFFIXES),"modules":sorted(MODULE_SUFFIXES),"agents":sorted(AGENT_DIRECTORIES),
+           "agent_files":sorted(AGENT_FILES),"top_dirs":sorted(TOP_TOOL_DIRECTORIES),"top_files":sorted(TOP_TOOL_FILES),
+           "launchers":sorted(LAUNCHER_CONFIG_NAMES),"tokenizer":TOKENIZER,"document_names":sorted(DOCUMENT_NAMES),
+           "document_suffixes":sorted(DOCUMENT_SUFFIXES),"binary_assets":sorted(BINARY_ASSETS),
+           "free_categories":sorted(FREE_CATEGORIES),"ecosystems":{k:{"manifests":v.manifests,"source":v.source_suffixes,
+                "declarations":v.declaration_suffixes,"verifier":v.verifier_files} for k,v in ECOSYSTEMS.items()}}
+    args.output.parent.mkdir(parents=True,exist_ok=True)
+    args.output.write_text(canonical(dict(pin="749b983b059d8ccc957b9e717709bb68a011b1b7",
+                                            cases=cases,refused=refused,rules=rules))+"\n",encoding="utf-8")
+
+if __name__=="__main__":
+    main()
