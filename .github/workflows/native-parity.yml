@@ -22,7 +22,7 @@ jobs:
           if ($code) { exit $code }
           cargo build --locked --release --manifest-path rust/Cargo.toml
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - name: Run pinned upstream tests and CLI oracle
+      - name: Run native CLI oracle (Windows)
         shell: pwsh
         run: |
           py -3.11 -m venv .venv
@@ -30,12 +30,7 @@ jobs:
           $python = Resolve-Path .venv/Scripts/python.exe
           & $python -m pip install 'mcp>=2.3,<3' 'tiktoken==0.12.0' pywin32
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $env:PYTHONPATH = (Resolve-Path upstream/src).Path
           $PSNativeCommandUseErrorActionPreference = $false
-          & $python -X utf8 -m unittest discover -s upstream/tests -p test_analysis.py 2>&1 | Tee-Object test-evidence/02-upstream-analysis.log
-          $code = $LASTEXITCODE
-          ./verification/proof.ps1 -Name 'Pinned NVIDIA analysis suite' -Log test-evidence/02-upstream-analysis.log -ExitCode $code -Output test-evidence/02-upstream-analysis.png
-          if ($code) { exit $code }
           & $python -IB -X utf8 verification/verify.py 2>&1 | Tee-Object test-evidence/03-native-oracle.log
           $code = $LASTEXITCODE
           ./verification/proof.ps1 -Name 'Native CLI and Python oracle parity' -Log test-evidence/03-native-oracle.log -ExitCode $code -Output test-evidence/03-native-oracle.png
@@ -48,3 +43,26 @@ jobs:
           path: test-evidence/
           if-no-files-found: warn
 
+  upstream:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Run the unmodified upstream analysis suite (Linux)
+        shell: bash
+        run: |
+          mkdir -p test-evidence
+          python3 -m venv .venv
+          .venv/bin/python -m pip install 'mcp>=2.3,<3' 'tiktoken==0.12.0' pillow
+          code=0
+          PYTHONPATH="$PWD/upstream/src" .venv/bin/python -X utf8 -m unittest discover -s upstream/tests -p test_analysis.py >test-evidence/02-upstream-analysis.log 2>&1 || code=$?
+          cat test-evidence/02-upstream-analysis.log
+          .venv/bin/python verification/proof.py --title 'Pinned NVIDIA analysis suite' --source 'GitHub Actions Ubuntu runner' --exit-code "$code" test-evidence/02-upstream-analysis.log test-evidence/02-upstream-analysis.png
+          exit "$code"
+      - name: Retain upstream test log and proof card
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: upstream-analysis-evidence
+          path: test-evidence/
+          if-no-files-found: warn
