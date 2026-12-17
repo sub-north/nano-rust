@@ -1,0 +1,31 @@
+name: Pinned knowledge package oracle
+on:
+  push:
+    branches: ['parity/native-knowledge-oracle']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  upstream:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Generate real upstream knowledge package cases
+        shell: bash
+        run: |
+          mkdir -p test-evidence
+          python3 -m venv .venv
+          .venv/bin/python -m pip install 'mcp>=2.3,<3' 'tiktoken==0.12.0' pillow
+          code=0
+          .venv/bin/python verification/make_knowledge_contract_cases.py --repo . --output test-evidence/knowledge-contract-cases.json >test-evidence/oracle.log 2>&1 || code=$?
+          cat test-evidence/oracle.log
+          .venv/bin/python verification/proof.py --title 'Real upstream knowledge-package contract' --source 'GitHub Actions Ubuntu runner' --exit-code "$code" test-evidence/oracle.log test-evidence/oracle.png
+          exit "$code"
+      - name: Retain reference fixture, test log and PNG
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: upstream-knowledge-contract-cases
+          path: test-evidence/
+          if-no-files-found: warn
