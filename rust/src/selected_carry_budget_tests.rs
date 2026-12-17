@@ -56,7 +56,7 @@ fn coverage(selector:&str,name:&str)->bool {
     selector=="."||name==selector||name.strip_prefix(selector).is_some_and(|tail|!selector.is_empty()&&tail.starts_with('/'))
 }
 
-fn projection(case:&Value,rules:&Value)->Result<Value>{
+pub(crate) fn projection(case:&Value,rules:&Value)->Result<Value>{
     let root=Path::new(case["root"].as_str().context("Invalid controlled folder")?);
     let raw=&case["raw"];
     let repo=crate::snapshot::read(root,".")?;
@@ -165,7 +165,7 @@ fn projection(case:&Value,rules:&Value)->Result<Value>{
         "author_budget":author,"carried_paths":carried,"carried_paths_measured":with_measured,"normalized_carry":carry}))
 }
 
-fn matches_receipt(actual:&Value,row:&Value)->Result<()>{
+pub(crate) fn matches_receipt(actual:&Value,row:&Value)->Result<()>{
     let mut got=actual.clone();
     let mut want=row["expected"].clone();
     let bits=row["budget_double_bits"].as_object().context("Missing original budget double bits")?;
