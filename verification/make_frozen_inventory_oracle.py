@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import shutil
 import sys
+from tempfile import mkdtemp
 
 def main():
     a=argparse.ArgumentParser()
@@ -26,7 +27,7 @@ def main():
 
     examples=repo/"upstream/examples"
     cap=examples/"capability_project"
-    probe=out.parent/"controlled public fixture copy"
+    probe=Path(mkdtemp(prefix="subnano-frozen-"))/"controlled public fixture copy"
     shutil.copytree(cap,probe)
     for path,body in {
         "package.json":'{"name":"fixture-inventory-probe","private":true}\n',
