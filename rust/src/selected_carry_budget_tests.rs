@@ -196,7 +196,7 @@ pub(crate) fn projection(case:&Value,rules:&Value)->Result<Value>{
         // saved legacy form and must retain all carried files.
         let inferred_modern=before.contains_key("carry_left_out")||left_out.is_empty();
         if !inferred_modern{left_out.clear();}
-        let trace_fields: &[&str] = if case["with_check_scope"] == true { &["file_imports", "scopes"] } else { &["file_imports", "scopes", "checks"] };
+        let trace_fields: &[&str] = if case["with_static_cut"] == true { &["file_imports"] } else if case["with_check_scope"] == true { &["file_imports", "scopes"] } else { &["file_imports", "scopes", "checks"] };
         let earliest=trace_fields.iter().copied().find(|key|live[*key]!=saved[*key]);
         println!("TRACE {}: saved carry policy {}; first unchecked field difference in this invocation: {}",
             case["case"],if inferred_modern {"modern"}else{"legacy"},earliest.unwrap_or("none observed"));
@@ -256,7 +256,14 @@ pub(crate) fn projection(case:&Value,rules:&Value)->Result<Value>{
         result["checks"]=buckets;
         result["unverified_capabilities"]=unverified;
     }
-    if case["with_static_cut"]==true {result["scopes"]=live["scopes"].clone();}
+    if case["with_static_cut"]==true {
+        let cut=crate::static_cut_tests::fresh_cut(&repo,&source)?;
+        if let Some(saved)=case.get("saved_plan"){
+            crate::static_cut_tests::validate_saved(&saved["scopes"],&source)?;
+            ensure!(saved["scopes"]==cut,"Saved C/C++ include cut differs from the fresh native source");
+        }
+        result["scopes"]=cut;
+    }
     Ok(result)
 }
 
