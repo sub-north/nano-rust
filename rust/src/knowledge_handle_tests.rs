@@ -38,15 +38,8 @@ impl Drop for Fixture {
     }
 }
 
-// Red baseline: the byte verifier can pass forged transport intake when reads
-// follow paths and lose handle metadata. This code is test-only, never an API.
 fn intake(root:&Path)->Result<()> {
-    let mut bytes=BTreeMap::new();
-    for entry in fs::read_dir(root)? {
-        let entry=entry?;
-        bytes.insert(entry.file_name().to_string_lossy().into_owned(),fs::read(entry.path())?);
-    }
-    crate::knowledge_directory::verify_files(&bytes)
+    crate::knowledge_directory::verify_files(&crate::knowledge_handles::read(root)?)
 }
 
 #[test]
