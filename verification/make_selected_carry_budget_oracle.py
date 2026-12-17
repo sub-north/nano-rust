@@ -37,7 +37,9 @@ def main():
     (shape_ed/"shapes"/"native"/"lookup.csv").write_bytes(b"key,value\nnon-source,2\n")
     (shape_ed/"shapes"/"native"/"ordinary.csv").write_bytes(b"keep configuration token accounting\n")
     (shape_ed/"external.csv").write_bytes(b"name,data\noutside,keep\n")
-    (word_ed/"redirect.csv").symlink_to(word_ed/"carry.csv")
+    linked=private/"linked-carry refusal only"
+    shutil.copytree(word_ed,linked)
+    (linked/"redirect.csv").symlink_to(linked/"carry.csv")
     carry_word=deepcopy(word)
     carry_word["carry"]=["shared.py","carry.csv","report.py"]
     carry_shapes=deepcopy(shapes)
@@ -93,8 +95,9 @@ def main():
     ]:
         bad=deepcopy(word)
         bad["carry"]=carry
-        refusal=canonical_failure(bad,word_ed,excluded,rate)
-        refused.append(dict(case=label,root=str(word_ed),raw=bad,excluded=excluded,rate=rate,upstream_error=refusal))
+        denied_root=linked if label=="linked carry" else word_ed
+        refusal=canonical_failure(bad,denied_root,excluded,rate)
+        refused.append(dict(case=label,root=str(denied_root),raw=bad,excluded=excluded,rate=rate,upstream_error=refusal))
         print(f"PASS pinned exact refusal: {label}")
     rules={"source":sorted(SOURCE_SUFFIXES),"modules":sorted(MODULE_SUFFIXES),"agents":sorted(AGENT_DIRECTORIES),
            "agent_files":sorted(AGENT_FILES),"top_dirs":sorted(TOP_TOOL_DIRECTORIES),"top_files":sorted(TOP_TOOL_FILES),
