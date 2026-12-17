@@ -3,6 +3,7 @@ mod check_scope;
 mod discovery;
 mod node;
 mod planner;
+mod scope_check;
 mod snapshot;
 mod syntax;
 mod token_count;
@@ -135,44 +136,18 @@ fn plan(args: &[String]) -> Result<()> {
         let destination = std::path::absolute(&output)?;
         shown["plan_path"] = json!(destination.to_string_lossy());
     }
-    shown["scope_check"] = scope_check_public(&plan);
+    let checked = scope_check::attach(&root, &plan, &repo);
     if let Some(html) = value_arg(args, "--html") {
-        fs::write(&html, viewer::html(shown.clone())?)
+        let mut for_html = shown.clone();
+        for_html["scope_check"] = scope_check::public(&checked);
+        fs::write(&html, viewer::html(for_html)?)
             .with_context(|| format!("Cannot write {html}"))?;
         let destination = std::path::absolute(&html)?;
         shown["html_path"] = json!(destination.to_string_lossy());
     }
+    shown["scope_check"] = checked;
     ensure!(flag(args, "--json"), "only --json output is supported");
     print_json(&shown)
-}
-
-fn scope_check_public(plan: &Value) -> Value {
-    let gated_files = plan["protected_configuration_files"]
-        .as_array()
-        .map_or(0, |items| items.len());
-    json!({
-        "schema_version": 1,
-        "operation": "scope_check",
-        "status": "checked",
-        "index": "none",
-        "without_index": {
-            "missing": ["runs_at_import", "interface_gaps", "hints"],
-            "reduced": ["kept_uses_removed", "init_imports_removed_module", "init_reexports_removed", "undeclared_dependencies"]
-        },
-        "classes": {
-            "kept_uses_removed": {"pairs": 0, "guarded_pairs": 0, "sites": 0},
-            "init_imports_removed_module": {"imports": 0},
-            "init_reexports_removed": {"pairs": 0},
-            "runs_at_import": {"imports": 0, "with_registrations": 0, "calls": 0},
-            "undeclared_dependencies": {"pairs": 0},
-            "interface_gaps": {"capabilities": 0, "symbols": 0},
-            "hints": {"pairs": 0, "pairs_without_fact": 0},
-            "unreachable_resources": {"files": gated_files, "named": 0, "named_by_name": 0},
-            "readiness": {"status": "not_run"},
-            "bind_missing": {"holds": false}
-        },
-        "blocking": []
-    })
 }
 
 fn entry_text(lines: &Value) -> String {

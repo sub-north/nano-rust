@@ -31,7 +31,7 @@ const TOP_TOOL_FILES: &[&str] = &[
     "lefthook.yml", "lefthook.yaml", "lefthook.toml", "lefthook.json",
     ".lefthook.yml", ".lefthook.yaml", ".lefthook.toml", ".lefthook.json",
 ];
-fn acted_on(path: &str) -> bool {
+pub(crate) fn acted_on(path: &str) -> bool {
     let parts: Vec<String> = path
         .split('/')
         .filter(|part| !part.is_empty())
