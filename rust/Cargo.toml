@@ -20,6 +20,7 @@ rustpython-ast = {version="0.4",features=["location"]}
 sha2 = "0.10"
 ignore = "0.4"
 regex = "1"
+fancy-regex = "=0.13.0"
 tiktoken-rs = "0.9"
 encoding_rs = "0.8"
 

@@ -762,6 +762,7 @@ dependencies = [
  "anyhow",
  "axum",
  "encoding_rs",
+ "fancy-regex",
  "ignore",
  "rand 0.9.5",
  "regex",

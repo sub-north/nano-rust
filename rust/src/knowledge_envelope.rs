@@ -58,6 +58,7 @@ fn text<'a>(value: &'a Value, limit: usize, label: &str) -> Result<&'a str> {
         text.chars().count() <= limit && text.chars().all(|c| c >= ' ' || c == '\n' || c == '\t'),
         "Invalid bounded {label}"
     );
+    crate::knowledge_privacy::check_text(text, label)?;
     Ok(text)
 }
 
