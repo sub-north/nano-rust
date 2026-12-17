@@ -4,6 +4,7 @@ from copy import deepcopy
 import json
 from pathlib import Path
 import shutil
+import struct
 import sys
 from tempfile import mkdtemp
 
@@ -77,7 +78,14 @@ def main():
         result.update(author_budget=author_budget(valid),carried_paths=carried_paths(valid),
                       carried_paths_measured=carried_paths(valid,measured=True),
                       normalized_carry=valid["manifest"].get("carry",[]))
-        cases.append(dict(case=label,root=str(root),raw=raw,excluded=excluded,rate=rate,carry_follows_selection=modern,
+        # Provide the original IEEE-754 result too. A decoded JSON decimal is
+        # not evidence of the original double when a fast parser rounds it.
+        bits={f"{parent}.{field}":struct.pack(">d",result[parent][field]).hex()
+              for parent,field in [
+                  ("selection","retained_percent"),("selection","source_retained_percent"),
+                  ("source_budget","target_lines"),
+              ]}
+        cases.append(dict(case=label,root=str(root),raw=raw,excluded=excluded,rate=rate,carry_follows_selection=modern,budget_double_bits=bits,
                           expected=result,expected_inventory=valid["inventory"],expected_measurement=valid["size_measurement"],
                           original_ownership=[{k:v for k,v in row.items() if k in ("id","paths","files")} for row in plan["capabilities"]]))
         print(f"PASS pinned {label}; left_out={left}; source={valid['selection']['source_tokens']}; "

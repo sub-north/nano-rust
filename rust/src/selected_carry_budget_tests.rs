@@ -164,22 +164,50 @@ fn projection(case:&Value,rules:&Value)->Result<Value>{
         "protected_configuration_files":config_paths,"complete":measured["complete"],"warnings":measured["warnings"],
         "author_budget":author,"carried_paths":carried,"carried_paths_measured":with_measured,"normalized_carry":carry}))
 }
+
+fn matches_receipt(actual:&Value,row:&Value)->Result<()>{
+    let mut got=actual.clone();
+    let mut want=row["expected"].clone();
+    let bits=row["budget_double_bits"].as_object().context("Missing original budget double bits")?;
+    for (parent,field) in [("selection","retained_percent"),("selection","source_retained_percent"),("source_budget","target_lines")]{
+        let key=format!("{parent}.{field}");
+        let exact=bits.get(&key).and_then(Value::as_str).context("Missing pinned double")?;
+        let number=got[parent].as_object_mut().and_then(|obj|obj.shift_remove(field))
+            .and_then(|value|value.as_f64()).with_context(||format!("Missing native {key}"))?;
+        let raw=format!("{:016x}",number.to_bits());
+        ensure!(raw==exact,"IEEE-754 mismatch for {key}: native={raw}, original={exact}");
+        ensure!(want[parent].as_object_mut().and_then(|obj|obj.shift_remove(field)).is_some(),
+            "Missing original field for {key}");
+    }
+    if got!=want{
+        let got=got.as_object().context("Missing native plan projection")?;
+        let want=want.as_object().context("Missing original plan projection")?;
+        let mut fields=Vec::new();
+        for (field,value) in want{
+            if got.get(field)!=Some(value){
+                if let (Some(a),Some(b))=(got.get(field).and_then(Value::as_object),value.as_object()){
+                    let sub=b.iter().filter(|(k,v)|a.get(*k)!=Some(*v)).map(|(k,_)|k).collect::<Vec<_>>();
+                    fields.push(format!("{field}/{sub:?}"));
+                }else{
+                    fields.push(field.clone());
+                }
+            }
+        }
+        anyhow::bail!("Differing receipt fields {fields:?}");
+    }
+    Ok(())
+}
+
 #[test]
 fn selected_carry_budget_original_public_raw_scopes_match()->Result<()>{
     let Some(data)=oracle()? else {return Ok(());};
     let mut errors=Vec::new();
     for row in data["cases"].as_array().context("Missing exact scoped receipt fixtures")? {
-        match projection(row,&data["rules"]) {
-            Ok(result) if result==row["expected"]=>{
-                println!("PASS exact selected budget and carry: {}; left_out={}; source={}; configuration={}; target={}",
+        match projection(row,&data["rules"]).and_then(|result|{matches_receipt(&result,row)?;Ok(result)}) {
+            Ok(result)=>{
+                println!("PASS exact selected budget and carry, including original double bits: {}; left_out={}; source={}; configuration={}; target={}",
                     row["case"], result["selection"]["carry_left_out"],result["selection"]["source_tokens"],
                     result["selection"]["configuration_tokens"],result["source_budget"]["target_tokens"]);
-            }
-            Ok(result)=>{
-                let same=result.as_object().context("Missing native receipt")?;
-                let expected=row["expected"].as_object().context("Missing original receipt")?;
-                let diff=expected.keys().filter(|key|same.get(*key)!=expected.get(*key)).collect::<Vec<_>>();
-                errors.push(format!("{}: differing result fields {diff:?}",row["case"]));
             }
             Err(error)=>errors.push(format!("{}: {error}",row["case"])),
         }
