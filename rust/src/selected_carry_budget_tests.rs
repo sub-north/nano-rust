@@ -68,8 +68,25 @@ fn bind_saved_prefix(
         "Saved input must be the supported frozen capability plan schema");
     ensure!(saved["mode"]=="rewrite"&&saved["scope_policy"]=="explicit"
         &&saved["source_budget"]["policy"]=="advisory","Saved input uses an unsupported replan policy");
-    ensure!(saved["root"]==live["root"]&&saved["git_head"]==live["git_head"],
-        "Saved source root or Git identity differs from the fresh native snapshot");
+    let saved_root=saved["root"].as_str().context("Saved root must be an explicit local path")?;
+    let live_root=live["root"].as_str().context("Fresh root must be an explicit local path")?;
+    // Windows runner temp may spell its path using an 8.3 alias. The original
+    // stores its resolved form; only canonicalize the trusted root that was
+    // just read. Never touch a path supplied by the unchecked saved plan.
+    let canonical=fs::canonicalize(Path::new(live_root)).context("Cannot identify the trusted live source root")?;
+    let canonical=canonical.to_str().context("Invalid UTF-8 in trusted root")?;
+    let ordinary=canonical.strip_prefix(r"\\?\").unwrap_or(canonical);
+    let local=|input:&str| {
+        let clean=input.replace('\\',"/");
+        if clean.as_bytes().get(1)==Some(&b':') && clean.as_bytes().get(2)==Some(&b'/') &&
+            clean.as_bytes()[0].is_ascii_alphabetic() {
+            Some(format!("{}{}",(clean.as_bytes()[0] as char).to_ascii_uppercase(),&clean[1..]))
+        }else{None}
+    };
+    let old=local(saved_root).context("Saved root must be an explicit local path")?;
+    ensure!(local(live_root).as_deref()==Some(old.as_str())||local(ordinary).as_deref()==Some(old.as_str()),
+        "Saved source root differs from the spelling or canonical path of the fresh native snapshot");
+    ensure!(saved["git_head"]==live["git_head"],"Saved Git identity differs from the fresh native snapshot");
     ensure!(saved["inventory"]==*source,"Saved source inventory differs from the fresh native snapshot");
     ensure!(saved["size_measurement"]==*measured,"Saved token measurement differs from the fresh native measurement");
     ensure!(saved["retain_percent"]==case["rate"]&&saved["excluded"]==case["excluded"]&&saved["locked"]==json!([]),

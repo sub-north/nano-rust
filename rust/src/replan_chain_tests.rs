@@ -41,7 +41,17 @@ fn replan_chain_refuses_tampered_saved_input()->Result<()>{
         bad["saved_plan"]=row["saved_plan"].clone();
         match chain(&bad,&data["rules"]){
             Ok(_)=>accepted.push(format!("{} was not rejected",row["case"])),
-            Err(problem)=>println!("PASS refused changed saved input: {}; {problem}",row["case"]),
+            Err(problem)=>{
+                let field=match row["case"].as_str().context("Missing mutation case")? {
+                    "manifest hash no longer matches the raw reviewed input"=>"Saved manifest SHA-256 differs",
+                    "frozen complete measurement totals silently altered"=>"Saved token measurement differs",
+                    "modern carry-left-out list does not match the original"=>"Saved explicit carried-file exclusions differ",
+                    "schema bool cannot be a version"=>"supported frozen capability plan schema",
+                    _=>anyhow::bail!("Unknown saved-field mutation"),
+                };
+                ensure!(problem.to_string().contains(field),"Rejected wrong boundary for {}: {problem}",row["case"]);
+                println!("PASS refused changed saved input at its actual boundary: {}; {problem}",row["case"]);
+            },
         }
     }
     ensure!(accepted.is_empty(),"{}",accepted.join("\n"));
