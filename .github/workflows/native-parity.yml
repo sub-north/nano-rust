@@ -59,6 +59,15 @@ jobs:
           $code = $LASTEXITCODE
           ./verification/proof.ps1 -Name 'Verified native operation identity' -Log test-evidence/05-native-identity.log -ExitCode $code -Output test-evidence/05-native-identity.png
           exit $code
+      - name: Benchmark only the behavior-matched read-only CLI
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $python = Resolve-Path .venv/Scripts/python.exe
+          & $python -IB -X utf8 verification/bench_read_only_cli.py --repo . --native rust/target/release/sub-nano-rust.exe --samples 5 --output test-evidence/04-cli-wall-times.json 2>&1 | Tee-Object test-evidence/04-cli-wall-times.log
+          $code = $LASTEXITCODE
+          ./verification/proof.ps1 -Name 'Behavior-gated native CLI timing' -Log test-evidence/04-cli-wall-times.log -ExitCode $code -Output test-evidence/04-cli-wall-times.png
+          exit $code
       - name: Retain test logs and proof cards
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
