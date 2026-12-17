@@ -91,7 +91,7 @@ fn bind_saved_prefix(
     ensure!(saved["size_measurement"]==*measured,"Saved token measurement differs from the fresh native measurement");
     ensure!(saved["retain_percent"]==case["rate"]&&saved["excluded"]==case["excluded"]&&saved["locked"]==json!([]),
         "Saved plan request differs from the supported raw scope inputs");
-    ensure!(saved["complete"]==measured["complete"]&&saved["warnings"]==measured["warnings"],
+    ensure!(saved["complete"]==measured["complete"]&&(case["with_rule2_partition"]==true||saved["warnings"]==measured["warnings"]),
         "Saved completeness or warnings differ from the supported fresh reads");
 
     let mut manifest=live["manifest"].clone();
@@ -126,6 +126,7 @@ pub(crate) fn projection(case:&Value,rules:&Value)->Result<Value>{
     ensure!(numeric>0.0,"A rewrite source target must be greater than 0 percent");
     let mut ownership_manifest=raw.clone();
     ownership_manifest.as_object_mut().context("Missing ordinary manifest")?.shift_remove("carry");
+    if case["with_rule2_partition"]==true {crate::rule2_scope_tests::validate_raw_graph(&ownership_manifest)?;}
     if case["with_check_scope"]==true {
         crate::selected_checks_tests::validate_scope_declarations(root,&ownership_manifest)?;
     }
@@ -271,6 +272,15 @@ pub(crate) fn projection(case:&Value,rules:&Value)->Result<Value>{
             ensure!(saved["file_imports"]==imports,"Saved static import graph differs from the fresh native source");
         }
         result["file_imports"]=imports;
+    }
+    if case["with_rule2_partition"]==true {
+        let partition=crate::rule2_scope_tests::projection(rows,&measured,&source,&result,&case["scope_limit"])?;
+        let warnings=crate::rule2_scope_tests::warnings(&measured["warnings"],&partition)?;
+        if let Some(saved)=case.get("saved_plan"){
+            ensure!(saved["warnings"]==warnings,"Saved scope cycle warnings differ from the fresh native graph");
+        }
+        result["warnings"]=warnings;
+        result["scope_partition"]=partition;
     }
     Ok(result)
 }
