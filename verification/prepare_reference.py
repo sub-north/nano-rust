@@ -32,6 +32,11 @@ def main():
         with zipfile.ZipFile(archive) as source:
             dest.mkdir(parents=True)
             source.extractall(dest)
+    if dest.resolve().is_relative_to(ROOT):
+        # The parent ignores /upstream/. Give the oracle a separate Git boundary
+        # so its git ls-files --others --exclude-standard can see the inputs.
+        # No commits, remotes or changes to the parent index are needed.
+        subprocess.run(["git", "init", "--quiet", str(dest)], check=True)
     print(f"Exported Nanolize verification tree {tree} to {dest}")
 
 

@@ -88,3 +88,19 @@ fn embedded_projects_scan_and_plan_without_disk_paths() {
     }
     assert!(engine::operate("scan", json!({"path":"builtin://other"})).is_err());
 }
+
+#[test]
+fn uncommitted_git_project_uses_git_order_without_a_head() {
+    let f = Fixture::new();
+    let init = std::process::Command::new("git").args(["init", "-q"]).arg(&f.0).status();
+    if matches!(&init, Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+        return; // Git is optional on desktop machines.
+    }
+    assert!(init.unwrap().success());
+    fs::create_dir(f.0.join("a")).unwrap();
+    f.put("a/module.py", "value = 1");
+    f.put("z.py", "value = 2");
+    let repo = crate::snapshot::read(&f.0, ".").unwrap();
+    assert_eq!(repo.head, None);
+    assert_eq!(repo.rows[0].path, "a/module.py");
+}

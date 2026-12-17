@@ -162,23 +162,33 @@ fn decode(bytes: &[u8], py: bool) -> Option<String> {
     };
     std::str::from_utf8(bytes).ok().map(str::to_owned)
 }
-fn git_head(root: &Path) -> Option<String> {
-    let out = Command::new("git")
+// Git still enumerates files in path order before the first commit.
+fn git_state(root: &Path) -> (bool, Option<String>) {
+    let Ok(out) = Command::new("git")
         .arg("-C")
         .arg(root)
         .args([
             "-c",
             "core.fsmonitor=false",
             "rev-parse",
+            "--is-inside-work-tree",
             "--verify",
             "HEAD",
         ])
         .creation_flags(0x08000000)
         .output()
-        .ok()?;
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    else {
+        return (false, None);
+    };
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let mut lines = stdout.lines();
+    let worktree = lines.next() == Some("true");
+    let head = if out.status.success() {
+        lines.next().map(str::to_owned)
+    } else {
+        None
+    };
+    (worktree, head)
 }
 fn private(name: &str) -> bool {
     SKIP.contains(&name)
@@ -208,11 +218,12 @@ pub fn read(root: &Path, scope: &str) -> Result<Repo> {
         start.is_dir() && start.canonicalize()?.starts_with(root.canonicalize()?),
         "Missing or external scope"
     );
+    let (in_worktree, head) = git_state(root);
     let mut repo = Repo {
         rows: vec![],
         root: root.to_string_lossy().into_owned(),
         scope: scope.replace('\\', "/"),
-        head: git_head(root),
+        head,
         warnings: vec![],
         omitted: BTreeSet::new(),
         notes: vec![],
@@ -264,7 +275,7 @@ pub fn read(root: &Path, scope: &str) -> Result<Repo> {
             break;
         }
     }
-    if repo.head.is_some() {
+    if in_worktree {
         paths.sort()
     } else {
         paths.sort_by(|a, b| {

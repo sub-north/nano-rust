@@ -174,6 +174,8 @@ def planner(label,root,manifest):
 def check():
     example = reference / "examples/capability_project"
     stats, discovery = scan("Nanolize",engine)
+    if not stats["metrics"]["source_files"]:
+        raise AssertionError("Empty Nanolize reference inventory. Check Git ignore rules.")
     (output/"self-inspection.json").write_text(json.dumps(stats,indent=2),encoding="utf-8")
     original = planner("Nanolize",engine,json.loads((here/"self-map.json").read_text()))
     compare("Nanolize standalone discovery action", discovery, rust("discover", engine))
