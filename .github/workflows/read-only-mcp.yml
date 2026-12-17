@@ -1,7 +1,7 @@
 name: Read only MCP differential
 on:
   push:
-    branches: [parity/mcp-readonly, parity/integration-rust-mcp, parity/mcp-contract-identity]
+    branches: [parity/mcp-readonly, parity/integration-rust-mcp, parity/mcp-contract-identity, parity/mcp-coverage]
 permissions:
   contents: read
 jobs:
@@ -23,6 +23,7 @@ jobs:
       - run: python verification/mcp/record.py SDK python verification/mcp/sdk.py
       - run: python verification/mcp/record.py identity python verification/mcp/identity.py
       - run: python verification/mcp/record.py timings python verification/mcp/timing.py
+      - run: python verification/mcp/record.py coverage python verification/mcp/coverage.py
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
