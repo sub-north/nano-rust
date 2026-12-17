@@ -20,6 +20,8 @@ mod knowledge_envelope;
 mod knowledge_envelope_tests;
 #[cfg(test)]
 mod knowledge_directory_tests;
+#[cfg(all(test, windows))]
+mod knowledge_handle_tests;
 #[cfg(test)]
 mod knowledge_directory;
 use anyhow::Result;

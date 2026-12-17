@@ -1,7 +1,7 @@
-name: Native internal directory integrity
+name: Native Windows package intake
 on:
   push:
-    branches: ['parity/native-knowledge-directory']
+    branches: ['parity/native-knowledge-handles']
   workflow_dispatch:
 permissions:
   contents: read
@@ -18,11 +18,11 @@ jobs:
           New-Item -ItemType Directory -Force test-evidence | Out-Null
           cargo test --locked --release --manifest-path rust/Cargo.toml 2>&1 | Tee-Object test-evidence/knowledge-envelope.log
           $code = $LASTEXITCODE
-          ./verification/proof.ps1 -Name 'Internal upstream directory integrity' -Log test-evidence/knowledge-envelope.log -ExitCode $code -Output test-evidence/knowledge-envelope.png
+          ./verification/proof.ps1 -Name 'Native Windows handle intake' -Log test-evidence/knowledge-envelope.log -ExitCode $code -Output test-evidence/knowledge-envelope.png
           exit $code
       - name: Retain actual test log and PNG
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: knowledge-directory-evidence
+          name: knowledge-handle-evidence
           path: test-evidence/
