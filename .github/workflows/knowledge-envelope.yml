@@ -1,0 +1,28 @@
+name: Native internal knowledge envelope
+on:
+  push:
+    branches: ['parity/native-knowledge-envelope']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Test the internal package envelope against the upstream artifact
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          New-Item -ItemType Directory -Force test-evidence | Out-Null
+          cargo test --locked --release --manifest-path rust/Cargo.toml 2>&1 | Tee-Object test-evidence/knowledge-envelope.log
+          $code = $LASTEXITCODE
+          ./verification/proof.ps1 -Name 'Internal upstream knowledge envelope' -Log test-evidence/knowledge-envelope.log -ExitCode $code -Output test-evidence/knowledge-envelope.png
+          exit $code
+      - name: Retain actual test log and PNG
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: knowledge-envelope-evidence
+          path: test-evidence/

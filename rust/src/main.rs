@@ -14,6 +14,8 @@ mod node;
 mod planner;
 mod read_only_cli;
 mod strict_records;
+#[cfg(test)]
+mod knowledge_envelope_tests;
 use anyhow::Result;
 use serde_json::Value;
 
