@@ -57,6 +57,13 @@ def main():
     for kept in ["modules/textual.mts","pkg/.gitlab/nested.py","unowned_shape.cpp"]: assert kept in expected,kept
     for held in ["modules/recording.mts","vitest.config.ts",".gitea/pipeline.py","pkg/.cursor/agent.py"]:
         assert held not in expected,held
+    configured=Path(mkdtemp(prefix="subnano-pytest-"))/"controlled configuration fixture"
+    shutil.copytree(cap,configured)
+    (configured/"pytest.ini").write_text("[pytest]\npython_files = behavior_*.py\n",encoding="utf-8")
+    (configured/"behavior_sample.py").write_text("def test_sample():\n    assert 1 == 1\n",encoding="utf-8")
+    configured_inventory=_source_inventory(collect_snapshot(configured))
+    assert "behavior_sample.py" not in configured_inventory
+    print("PASS original ownership excludes the pytest-configured source-like file")
     manifest=json.loads((cap/"capabilities.json").read_text(encoding="utf-8"))
     plans=[]
     projection_fields=("kept","removed","retained_files","source_files","source_lines")
@@ -80,7 +87,8 @@ def main():
            "ecosystems":{k:{"manifests":v.manifests,"source":v.source_suffixes,
                             "declarations":v.declaration_suffixes,"verifier":v.verifier_files} for k,v in ECOSYSTEMS.items()}}
     out.write_text(canonical({"pin":"749b983b059d8ccc957b9e717709bb68a011b1b7","rows":rows,
-                              "plans":plans,"denied":denied,"rules":rules})+"\n",encoding="utf-8")
+                              "plans":plans,"denied":denied,"rules":rules,
+                              "unsupported":{"root":str(configured),"original_inventory":configured_inventory}})+"\n",encoding="utf-8")
 
 if __name__=="__main__":
     main()
