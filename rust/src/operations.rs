@@ -8559,6 +8559,1922 @@ pub fn write_discovery_output(full: Value, output: &str, root_path: &str) -> Res
     Ok(Value::Object(answer))
 }
 
+// ---------------------------------------------------------------------------
+// Native execution job control (native JobStore reads and persisted updates)
+// ---------------------------------------------------------------------------
+
+fn valid_job_identifier(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 200
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+}
+
+fn unix_now_seconds() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0)
+}
+
+fn enum_value<T: Serialize>(value: &T) -> Value {
+    serde_json::to_value(value).unwrap_or(Value::Null)
+}
+
+fn normalized_path_text(path: &Path) -> String {
+    let resolved = resolve_absolute(&path.to_string_lossy());
+    let text = resolved.to_string_lossy().into_owned();
+    let stripped = text.strip_prefix(r"\\?\").unwrap_or(&text).to_string();
+    if cfg!(windows) {
+        stripped.replace('/', "\\").to_ascii_lowercase()
+    } else {
+        stripped
+    }
+}
+
+fn paths_same(left: &Path, right: &Path) -> bool {
+    normalized_path_text(left) == normalized_path_text(right)
+}
+
+fn ensure_real_job_file(path: &Path, label: &str) -> Result<(), String> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => Err(value_error(format!(
+            "{label} must not be a symbolic link: {}",
+            path.display()
+        ))),
+        Ok(meta) if meta.is_file() => Ok(()),
+        Ok(_) => Err(value_error(format!(
+            "{label} is not a regular file: {}",
+            path.display()
+        ))),
+        Err(error) => Err(format!(
+            "FileNotFoundError: {label} not found: {} ({error})",
+            path.display()
+        )),
+    }
+}
+
+fn review_matches_job(
+    config: &crate::job_runtime::JobConfig,
+    state: &crate::job_runtime::JobState,
+    review_id: &str,
+) -> bool {
+    for extra in [&config.extra, &state.extra] {
+        for key in ["review_id", "review"] {
+            if let Some(value) = extra.get(key) {
+                match value {
+                    Value::String(text) if text != review_id => return false,
+                    Value::Object(object) => {
+                        if let Some(text) = object.get("review_id").and_then(Value::as_str) {
+                            if text != review_id {
+                                return false;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    true
+}
+
+struct NativeJob {
+    directory: PathBuf,
+    store: crate::job_runtime::JobStore,
+    config: crate::job_runtime::JobConfig,
+    state: crate::job_runtime::JobState,
+}
+
+fn resolve_native_job(
+    state_root: &str,
+    review_id: &str,
+    job_id: &str,
+) -> Result<NativeJob, String> {
+    if state_root.trim().is_empty() {
+        return Err(value_error("state_root is required"));
+    }
+    if state_root.contains('\0') {
+        return Err(value_error("state_root must not contain NUL"));
+    }
+    if !valid_hex_id(review_id) {
+        return Err(value_error(
+            "review_id must be a 32-character review identifier",
+        ));
+    }
+    if !valid_job_identifier(job_id) {
+        return Err(value_error(
+            "job_id must be non-empty letters, digits, '_' or '-'",
+        ));
+    }
+    let raw_root = lexical_absolute(&expand_user(state_root));
+    if let Ok(meta) = fs::symlink_metadata(&raw_root) {
+        if meta.file_type().is_symlink() {
+            return Err(value_error("state_root must not be a symbolic link"));
+        }
+    }
+    let root = resolve_absolute(state_root);
+    match fs::symlink_metadata(&root) {
+        Ok(meta) if meta.is_dir() => {}
+        Ok(_) => {
+            return Err(value_error(format!(
+                "state_root is not a directory: {}",
+                root.display()
+            )))
+        }
+        Err(_) => {
+            return Err(format!(
+                "FileNotFoundError: state_root not found: {}",
+                root.display()
+            ))
+        }
+    }
+    let candidates = [
+        root.join("jobs").join(job_id),
+        root.join("reviews").join(review_id).join("jobs").join(job_id),
+        root.join("reviews").join(review_id).join(job_id),
+    ];
+    let mut checked = Vec::new();
+    for candidate in candidates {
+        checked.push(clean_absolute_display(&candidate));
+        match fs::symlink_metadata(&candidate) {
+            Err(_) => continue,
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(value_error(format!(
+                    "job directory must not be a symbolic link: {}",
+                    candidate.display()
+                )))
+            }
+            Ok(meta) if !meta.is_dir() => continue,
+            Ok(_) => {}
+        }
+        let config_path = candidate.join(crate::job_runtime::CONFIG_FILE);
+        let state_path = candidate.join(crate::job_runtime::STATE_FILE);
+        if fs::symlink_metadata(&config_path).is_err() {
+            continue;
+        }
+        ensure_real_job_file(&config_path, "job config.json")?;
+        ensure_real_job_file(&state_path, "job state.json")?;
+        let store = crate::job_runtime::JobStore::new(&candidate);
+        let config = store.read_config().map_err(|error| format!("{error:#}"))?;
+        let state = store.read_state().map_err(|error| format!("{error:#}"))?;
+        if config.job_id != job_id {
+            return Err(value_error(format!(
+                "job directory {} holds job {:?}, not {job_id:?}",
+                candidate.display(),
+                config.job_id
+            )));
+        }
+        config.validate().map_err(|error| format!("{error:#}"))?;
+        if !paths_same(&config.job_dir, &candidate) {
+            return Err(value_error(format!(
+                "job config.json job_dir does not match the job directory: {}",
+                candidate.display()
+            )));
+        }
+        if !review_matches_job(&config, &state, review_id) {
+            return Err(value_error(format!(
+                "job {job_id} does not belong to review {review_id}"
+            )));
+        }
+        return Ok(NativeJob {
+            directory: candidate,
+            store,
+            config,
+            state,
+        });
+    }
+    Err(format!(
+        "FileNotFoundError: job directory not found for review {review_id} job {job_id} (checked: {})",
+        checked.join(", ")
+    ))
+}
+
+fn job_checkpoint_digest(
+    config: &crate::job_runtime::JobConfig,
+    state: &crate::job_runtime::JobState,
+    phase: crate::job_runtime::JobPhase,
+) -> String {
+    let mut summary = Map::new();
+    summary.insert("job_id".to_string(), json!(config.job_id));
+    summary.insert("root".to_string(), json!(config.root.to_string_lossy()));
+    summary.insert("job_dir".to_string(), json!(config.job_dir.to_string_lossy()));
+    summary.insert("branch".to_string(), json!(config.branch));
+    summary.insert("base_commit".to_string(), json!(config.base_commit));
+    summary.insert("phase".to_string(), enum_value(&phase));
+    summary.insert("stage".to_string(), enum_value(&state.stage));
+    summary.insert(
+        "completed_stages".to_string(),
+        enum_value(&state.completed_stages),
+    );
+    summary.insert("attempt".to_string(), json!(state.attempt));
+    summary.insert("step_count".to_string(), json!(state.step_count));
+    summary.insert("candidate".to_string(), json!(state.candidate));
+    summary.insert("candidate_commit".to_string(), json!(state.candidate_commit));
+    summary.insert("selected".to_string(), json!(state.selected));
+    summary.insert("delivered".to_string(), json!(state.delivered));
+    summary.insert("verification_passed".to_string(), json!(state.verification_passed));
+    summary.insert("verification_summary".to_string(), json!(state.verification_summary));
+    sha256_hex(canonical_json(&Value::Object(summary)).as_bytes())
+}
+
+struct WorkspaceCleanupScan {
+    empty_dirs: Vec<&'static str>,
+    pending: Vec<Value>,
+}
+
+fn scan_workspace_directories(job_dir: &Path) -> WorkspaceCleanupScan {
+    let mut scan = WorkspaceCleanupScan {
+        empty_dirs: Vec::new(),
+        pending: Vec::new(),
+    };
+    for (name, constant) in [
+        ("worktree", crate::job_runtime::WORKTREE_DIR),
+        ("original-worktree", crate::job_runtime::ORIGINAL_WORKTREE_DIR),
+    ] {
+        let path = job_dir.join(constant);
+        let display = clean_absolute_display(&path);
+        match fs::symlink_metadata(&path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => scan.pending.push(json!({
+                "resource": name,
+                "kind": "workspace_directory",
+                "path": display,
+                "reason": format!("cannot inspect owned directory: {error}"),
+            })),
+            Ok(meta) if meta.file_type().is_symlink() => scan.pending.push(json!({
+                "resource": name,
+                "kind": "workspace_directory",
+                "path": display,
+                "reason": "symbolic link; preserved and not followed",
+            })),
+            Ok(meta) if meta.is_dir() => match fs::read_dir(&path) {
+                Ok(mut entries) => match entries.next() {
+                    None => scan.empty_dirs.push(name),
+                    Some(_) => scan.pending.push(json!({
+                        "resource": name,
+                        "kind": "workspace_directory",
+                        "path": display,
+                        "reason": "directory is not empty; preserved",
+                    })),
+                },
+                Err(error) => scan.pending.push(json!({
+                    "resource": name,
+                    "kind": "workspace_directory",
+                    "path": display,
+                    "reason": format!("cannot read owned directory: {error}"),
+                })),
+            },
+            Ok(_) => scan.pending.push(json!({
+                "resource": name,
+                "kind": "workspace_directory",
+                "path": display,
+                "reason": "not a directory; preserved",
+            })),
+        }
+    }
+    scan
+}
+
+fn recorded_cleanup_pending(state: &crate::job_runtime::JobState) -> Vec<Value> {
+    state
+        .extra
+        .get("cleanup")
+        .and_then(|cleanup| cleanup.get("pending"))
+        .and_then(Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .filter(|row| {
+                    row.get("kind").and_then(Value::as_str) != Some("workspace_directory")
+                })
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn cleanup_status_value(job_dir: &Path, state: &crate::job_runtime::JobState) -> Value {
+    let scan = scan_workspace_directories(job_dir);
+    let mut pending = recorded_cleanup_pending(state);
+    pending.extend(scan.pending);
+    for name in &scan.empty_dirs {
+        pending.push(json!({
+            "resource": name,
+            "kind": "workspace_directory",
+            "reason": "empty owned directory; cleanup_execution_job can remove it",
+        }));
+    }
+    let status = if pending.is_empty() { "complete" } else { "pending" };
+    json!({
+        "status": status,
+        "pending": pending,
+        "recorded": state.extra.get("cleanup").cloned().unwrap_or(Value::Null),
+    })
+}
+
+fn append_job_control_operation(
+    job: &NativeJob,
+    tool: &str,
+    params: Value,
+    result: Value,
+) -> Result<String, String> {
+    use crate::job_runtime::{OperationRecord, OperationStatus};
+    let now = unix_now_seconds();
+    let mut operation = OperationRecord::new(tool, "owner", params);
+    operation.status = OperationStatus::Ok;
+    operation.started_at = Some(now);
+    operation.finished_at = Some(now);
+    operation.duration_ms = Some(0);
+    operation.result = Some(result);
+    let appended = job
+        .store
+        .journal()
+        .append_operation(operation)
+        .map_err(|error| format!("{error:#}"))?;
+    Ok(appended.id)
+}
+
+/// Native `execution_job_status`: read one owned native job from the state directory without
+/// starting or probing a live worker service.
+pub fn execution_job_status(
+    state_root: &str,
+    review_id: &str,
+    job_id: &str,
+) -> Result<Value, String> {
+    let job = resolve_native_job(state_root, review_id, job_id)?;
+    let phase = enum_value(&job.state.phase);
+    let stage = enum_value(&job.state.stage);
+    let state_value = enum_value(&job.state);
+    let cleanup = cleanup_status_value(&job.directory, &job.state);
+    let hold = job.state.extra.get("hold").cloned().unwrap_or(Value::Null);
+    let budget = job.state.extra.get("budget").cloned().unwrap_or(Value::Null);
+    Ok(json!({
+        "schema_version": SCHEMA_VERSION,
+        "operation": "execution_job_status",
+        "state_root": clean_absolute_display(&resolve_absolute(state_root)),
+        "review_id": review_id,
+        "job_id": job_id,
+        "job_dir": clean_absolute_display(&job.directory),
+        "status": phase,
+        "phase": phase,
+        "stage": stage,
+        "terminal": job.state.is_terminal(),
+        "held": job.state.phase == crate::job_runtime::JobPhase::Paused,
+        "delivered": job.state.delivered,
+        "candidate": job.state.candidate,
+        "candidate_commit": job.state.candidate_commit,
+        "selected": job.state.selected,
+        "verification": {
+            "passed": job.state.verification_passed,
+            "summary": job.state.verification_summary,
+        },
+        "budget": budget,
+        "cleanup": cleanup,
+        "hold": hold,
+        "state": state_value,
+        "limitations": [
+            "native execution_job_status reads the persisted native JobStore only; the live review/job worker service is not ported, so no live worker is probed or stopped"
+        ],
+    }))
+}
+
+/// Native `hold_execution_job`: persist a resumable hold (phase `paused`) with a checkpoint
+/// digest. Idempotent while the hold is active.
+pub fn hold_execution_job(
+    state_root: &str,
+    review_id: &str,
+    job_id: &str,
+) -> Result<Value, String> {
+    use crate::job_runtime::JobPhase;
+    let mut job = resolve_native_job(state_root, review_id, job_id)?;
+    if job.state.is_terminal() {
+        return Err(value_error(format!(
+            "cannot hold execution job {job_id}: job is terminal ({})",
+            enum_value(&job.state.phase).as_str().unwrap_or("terminal")
+        )));
+    }
+    let already_held = job.state.phase == JobPhase::Paused
+        && job
+            .state
+            .extra
+            .get("hold")
+            .and_then(|hold| hold.get("active"))
+            .and_then(Value::as_bool)
+            == Some(true);
+    let mut journal_operation_id: Option<String> = None;
+    if !already_held {
+        let previous_phase = job.state.phase;
+        let previous_stage = job.state.stage;
+        let checkpoint = job_checkpoint_digest(&job.config, &job.state, previous_phase);
+        let now = unix_now_seconds();
+        let hold = json!({
+            "requested": true,
+            "active": true,
+            "takes_effect": "current_step",
+            "previous_phase": enum_value(&previous_phase),
+            "previous_stage": enum_value(&previous_stage),
+            "checkpoint_sha256": checkpoint,
+            "requested_at": now,
+        });
+        job.state.extra.insert("hold".to_string(), hold);
+        job.state.phase = JobPhase::Paused;
+        job.state.updated_at = Some(now);
+        job.store
+            .write_state(&job.state)
+            .map_err(|error| format!("{error:#}"))?;
+        journal_operation_id = Some(append_job_control_operation(
+            &job,
+            "hold_execution_job",
+            json!({"review_id": review_id, "job_id": job_id}),
+            json!({
+                "held": true,
+                "phase": "paused",
+                "previous_phase": enum_value(&previous_phase),
+                "previous_stage": enum_value(&previous_stage),
+                "takes_effect": "current_step",
+            }),
+        )?);
+    }
+    let hold = job.state.extra.get("hold").cloned().unwrap_or(Value::Null);
+    let state_value = enum_value(&job.state);
+    Ok(json!({
+        "schema_version": SCHEMA_VERSION,
+        "operation": "hold_execution_job",
+        "state_root": clean_absolute_display(&resolve_absolute(state_root)),
+        "review_id": review_id,
+        "job_id": job_id,
+        "job_dir": clean_absolute_display(&job.directory),
+        "held": true,
+        "already_held": already_held,
+        "phase": "paused",
+        "status": "paused",
+        "terminal": false,
+        "hold": hold,
+        "journal_operation_id": journal_operation_id,
+        "state": state_value,
+        "limitations": [
+            "native hold pauses the persisted native job immediately and records a resumable checkpoint digest; no live agent step is running or interrupted"
+        ],
+    }))
+}
+
+/// Native `cancel_execution_job`: persist cancellation (`cancelled`, terminal) while keeping all
+/// journal records, artifacts and non-empty workspace directories.
+pub fn cancel_execution_job(
+    state_root: &str,
+    review_id: &str,
+    job_id: &str,
+) -> Result<Value, String> {
+    use crate::job_runtime::JobPhase;
+    let mut job = resolve_native_job(state_root, review_id, job_id)?;
+    if job.state.phase == JobPhase::Cancelled {
+        let cleanup = cleanup_status_value(&job.directory, &job.state);
+        let state_value = enum_value(&job.state);
+        return Ok(json!({
+            "schema_version": SCHEMA_VERSION,
+            "operation": "cancel_execution_job",
+            "state_root": clean_absolute_display(&resolve_absolute(state_root)),
+            "review_id": review_id,
+            "job_id": job_id,
+            "job_dir": clean_absolute_display(&job.directory),
+            "cancelled": true,
+            "already_cancelled": true,
+            "phase": "cancelled",
+            "status": "cancelled",
+            "terminal": true,
+            "logs_retained": true,
+            "artifacts_retained": true,
+            "cleanup": cleanup,
+            "journal_operation_id": Value::Null,
+            "state": state_value,
+            "limitations": [
+                "native cancel persists cancellation on the native JobStore only; there is no live job worker service or owned process supervisor to stop"
+            ],
+        }));
+    }
+    if job.state.is_terminal() {
+        return Err(value_error(format!(
+            "cannot cancel execution job {job_id}: job already ended with phase {}",
+            enum_value(&job.state.phase).as_str().unwrap_or("terminal")
+        )));
+    }
+    let previous_phase = job.state.phase;
+    let previous_stage = job.state.stage;
+    let now = unix_now_seconds();
+    job.state.extra.insert(
+        "cancelled".to_string(),
+        json!({
+            "requested": true,
+            "at": now,
+            "previous_phase": enum_value(&previous_phase),
+            "previous_stage": enum_value(&previous_stage),
+            "logs_retained": true,
+            "artifacts_retained": true,
+        }),
+    );
+    if let Some(hold) = job.state.extra.get_mut("hold").and_then(Value::as_object_mut) {
+        hold.insert("active".to_string(), Value::Bool(false));
+        hold.insert("stopped_by_cancel".to_string(), Value::Bool(true));
+        hold.insert("stopped_at".to_string(), json!(now));
+    }
+    job.state.phase = JobPhase::Cancelled;
+    job.state.updated_at = Some(now);
+    job.store
+        .write_state(&job.state)
+        .map_err(|error| format!("{error:#}"))?;
+    let cleanup = cleanup_status_value(&job.directory, &job.state);
+    let journal_operation_id = append_job_control_operation(
+        &job,
+        "cancel_execution_job",
+        json!({"review_id": review_id, "job_id": job_id}),
+        json!({
+            "cancelled": true,
+            "previous_phase": enum_value(&previous_phase),
+            "previous_stage": enum_value(&previous_stage),
+            "logs_retained": true,
+            "artifacts_retained": true,
+        }),
+    )?;
+    let state_value = enum_value(&job.state);
+    Ok(json!({
+        "schema_version": SCHEMA_VERSION,
+        "operation": "cancel_execution_job",
+        "state_root": clean_absolute_display(&resolve_absolute(state_root)),
+        "review_id": review_id,
+        "job_id": job_id,
+        "job_dir": clean_absolute_display(&job.directory),
+        "cancelled": true,
+        "already_cancelled": false,
+        "previous_phase": enum_value(&previous_phase),
+        "phase": "cancelled",
+        "status": "cancelled",
+        "terminal": true,
+        "logs_retained": true,
+        "artifacts_retained": true,
+        "cleanup": cleanup,
+        "journal_operation_id": journal_operation_id,
+        "state": state_value,
+        "limitations": [
+            "native cancel persists cancellation on the native JobStore only; there is no live job worker service or owned process supervisor to stop"
+        ],
+    }))
+}
+
+/// Native `cleanup_execution_job`: remove only empty owned `worktree`/`original-worktree`
+/// directories inside a terminated job directory, preserving artifacts, config, state, journal
+/// and any non-empty or non-directory content. Recorded pending resources that need the unported
+/// process supervisor stay pending and are reported.
+pub fn cleanup_execution_job(
+    state_root: &str,
+    review_id: &str,
+    job_id: &str,
+) -> Result<Value, String> {
+    let mut job = resolve_native_job(state_root, review_id, job_id)?;
+    if !job.state.is_terminal() {
+        return Err(value_error(format!(
+            "cannot clean up execution job {job_id}: job is not terminal (phase {})",
+            enum_value(&job.state.phase).as_str().unwrap_or("active")
+        )));
+    }
+    let scan = scan_workspace_directories(&job.directory);
+    let mut cleaned: Vec<Value> = Vec::new();
+    let mut pending = recorded_cleanup_pending(&job.state);
+    pending.extend(scan.pending);
+    for name in &scan.empty_dirs {
+        let constant = if *name == "worktree" {
+            crate::job_runtime::WORKTREE_DIR
+        } else {
+            crate::job_runtime::ORIGINAL_WORKTREE_DIR
+        };
+        let path = job.directory.join(constant);
+        let safe = fs::symlink_metadata(&path)
+            .map(|meta| meta.is_dir() && !meta.file_type().is_symlink())
+            .unwrap_or(false)
+            && path.parent() == Some(job.directory.as_path());
+        if !safe {
+            pending.push(json!({
+                "resource": name,
+                "kind": "workspace_directory",
+                "path": clean_absolute_display(&path),
+                "reason": "owned directory changed before cleanup; preserved",
+            }));
+            continue;
+        }
+        match fs::remove_dir(&path) {
+            Ok(()) => cleaned.push(json!({"resource": name, "kind": "workspace_directory"})),
+            Err(error) => pending.push(json!({
+                "resource": name,
+                "kind": "workspace_directory",
+                "path": clean_absolute_display(&path),
+                "reason": format!("cannot remove empty owned directory: {error}"),
+            })),
+        }
+    }
+    let status = if pending.is_empty() { "complete" } else { "pending" };
+    let now = unix_now_seconds();
+    let cleanup = json!({
+        "status": status,
+        "pending": pending,
+        "cleaned": cleaned,
+        "attempted_at": now,
+        "evidence_preserved": true,
+        "artifacts_preserved": true,
+        "logs_preserved": true,
+    });
+    job.state.extra.insert("cleanup".to_string(), cleanup.clone());
+    job.state.updated_at = Some(now);
+    job.store
+        .write_state(&job.state)
+        .map_err(|error| format!("{error:#}"))?;
+    let journal_operation_id = append_job_control_operation(
+        &job,
+        "cleanup_execution_job",
+        json!({"review_id": review_id, "job_id": job_id}),
+        json!({"status": status, "cleaned": cleaned.clone(), "pending": pending.clone()}),
+    )?;
+    let state_value = enum_value(&job.state);
+    let pending_value = cleanup["pending"].clone();
+    let cleaned_value = cleanup["cleaned"].clone();
+    Ok(json!({
+        "schema_version": SCHEMA_VERSION,
+        "operation": "cleanup_execution_job",
+        "state_root": clean_absolute_display(&resolve_absolute(state_root)),
+        "review_id": review_id,
+        "job_id": job_id,
+        "job_dir": clean_absolute_display(&job.directory),
+        "status": status,
+        "cleanup": cleanup,
+        "cleaned": cleaned_value,
+        "pending": pending_value,
+        "artifacts_preserved": true,
+        "logs_preserved": true,
+        "journal_operation_id": journal_operation_id,
+        "state": state_value,
+        "limitations": [
+            "native cleanup removes only empty owned worktree directories inside the job directory; it never deletes non-empty directories or evidence, and recorded external resources that need the unported process supervisor stay pending"
+        ],
+    }))
+}
+
+/// Options accepted by native `resume_execution_job`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct JobResumeOptions {
+    pub extra_seconds: Option<f64>,
+    pub extra_tokens: Option<i64>,
+    pub deliver: bool,
+    pub checks_local: bool,
+    pub exclude_unrunnable: bool,
+}
+
+/// Native `resume_execution_job`: resume a paused native job only when the recorded hold
+/// checkpoint digest matches the persisted config/state identity.
+pub fn resume_execution_job(
+    state_root: &str,
+    review_id: &str,
+    job_id: &str,
+    options: &JobResumeOptions,
+) -> Result<Value, String> {
+    use crate::job_runtime::{JobPhase, JobStage};
+    if let Some(seconds) = options.extra_seconds {
+        if !seconds.is_finite() || seconds <= 0.0 {
+            return Err(value_error("extra_seconds must be a positive finite number"));
+        }
+    }
+    if let Some(tokens) = options.extra_tokens {
+        if tokens <= 0 {
+            return Err(value_error("extra_tokens must be a positive integer"));
+        }
+    }
+    let mut job = resolve_native_job(state_root, review_id, job_id)?;
+    if job.state.is_terminal() {
+        return Err(value_error(format!(
+            "cannot resume execution job {job_id}: job is terminal ({})",
+            enum_value(&job.state.phase).as_str().unwrap_or("terminal")
+        )));
+    }
+    if job.state.phase != JobPhase::Paused {
+        return Err(value_error(format!(
+            "cannot resume execution job {job_id}: job is not paused (phase {})",
+            enum_value(&job.state.phase).as_str().unwrap_or("unknown")
+        )));
+    }
+    let hold = job
+        .state
+        .extra
+        .get("hold")
+        .cloned()
+        .ok_or_else(|| {
+            value_error(format!(
+                "cannot resume execution job {job_id}: no hold checkpoint identity is recorded"
+            ))
+        })?;
+    let previous_phase: JobPhase = hold
+        .get("previous_phase")
+        .cloned()
+        .ok_or_else(|| {
+            value_error(format!(
+                "cannot resume execution job {job_id}: hold checkpoint has no previous phase"
+            ))
+        })
+        .and_then(|value| {
+            serde_json::from_value(value).map_err(|_| {
+                value_error(format!(
+                    "cannot resume execution job {job_id}: hold checkpoint has an invalid previous phase"
+                ))
+            })
+        })?;
+    if previous_phase.is_terminal() || previous_phase == JobPhase::Paused {
+        return Err(value_error(format!(
+            "cannot resume execution job {job_id}: hold checkpoint names an invalid resumable phase"
+        )));
+    }
+    let expected = hold
+        .get("checkpoint_sha256")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .ok_or_else(|| {
+            value_error(format!(
+                "cannot resume execution job {job_id}: hold checkpoint has no checkpoint identity"
+            ))
+        })?;
+    let actual = job_checkpoint_digest(&job.config, &job.state, previous_phase);
+    if actual != expected {
+        return Err(value_error(format!(
+            "cannot resume execution job {job_id}: checkpoint identities do not match (expected {expected}, found {actual})"
+        )));
+    }
+    let previous_stage: Option<JobStage> = hold
+        .get("previous_stage")
+        .cloned()
+        .and_then(|value| serde_json::from_value(value).ok());
+    let now = unix_now_seconds();
+    let mut updated_hold = hold;
+    if let Some(object) = updated_hold.as_object_mut() {
+        object.insert("active".to_string(), Value::Bool(false));
+        object.insert("resumed_at".to_string(), json!(now));
+    }
+    job.state.extra.insert("hold".to_string(), updated_hold.clone());
+    job.state.phase = previous_phase;
+    if let Some(stage) = previous_stage {
+        job.state.stage = stage;
+    }
+    if options.extra_seconds.is_some() || options.extra_tokens.is_some() {
+        let mut budget = match job.state.extra.get("budget").cloned() {
+            Some(value @ Value::Object(_)) => value,
+            _ => json!({}),
+        };
+        if let Some(object) = budget.as_object_mut() {
+            if let Some(seconds) = options.extra_seconds {
+                let prior = object
+                    .get("extra_seconds")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0);
+                object.insert("extra_seconds".to_string(), json!(prior + seconds));
+            }
+            if let Some(tokens) = options.extra_tokens {
+                let prior = object
+                    .get("extra_tokens")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0);
+                object.insert("extra_tokens".to_string(), json!(prior + tokens));
+            }
+            object.insert("updated_at".to_string(), json!(now));
+        }
+        job.state.extra.insert("budget".to_string(), budget);
+    }
+    if options.deliver || options.checks_local || options.exclude_unrunnable {
+        job.state.extra.insert(
+            "resume_options".to_string(),
+            json!({
+                "deliver": options.deliver,
+                "checks_local": options.checks_local,
+                "exclude_unrunnable": options.exclude_unrunnable,
+                "applied_at": now,
+            }),
+        );
+    }
+    job.state.updated_at = Some(now);
+    job.store
+        .write_state(&job.state)
+        .map_err(|error| format!("{error:#}"))?;
+    let journal_operation_id = append_job_control_operation(
+        &job,
+        "resume_execution_job",
+        json!({
+            "review_id": review_id,
+            "job_id": job_id,
+            "options": {
+                "extra_seconds": options.extra_seconds,
+                "extra_tokens": options.extra_tokens,
+                "deliver": options.deliver,
+                "checks_local": options.checks_local,
+                "exclude_unrunnable": options.exclude_unrunnable,
+            }
+        }),
+        json!({
+            "resumed": true,
+            "phase": enum_value(&job.state.phase),
+            "stage": enum_value(&job.state.stage),
+            "checkpoint_verified": true,
+        }),
+    )?;
+    let state_value = enum_value(&job.state);
+    let budget = job.state.extra.get("budget").cloned().unwrap_or(Value::Null);
+    Ok(json!({
+        "schema_version": SCHEMA_VERSION,
+        "operation": "resume_execution_job",
+        "state_root": clean_absolute_display(&resolve_absolute(state_root)),
+        "review_id": review_id,
+        "job_id": job_id,
+        "job_dir": clean_absolute_display(&job.directory),
+        "resumed": true,
+        "status": enum_value(&job.state.phase),
+        "phase": enum_value(&job.state.phase),
+        "stage": enum_value(&job.state.stage),
+        "checkpoint": {
+            "verified": true,
+            "sha256": expected,
+        },
+        "options": {
+            "extra_seconds": options.extra_seconds,
+            "extra_tokens": options.extra_tokens,
+            "deliver": options.deliver,
+            "checks_local": options.checks_local,
+            "exclude_unrunnable": options.exclude_unrunnable,
+        },
+        "budget": budget,
+        "hold": job.state.extra.get("hold").cloned().unwrap_or(Value::Null),
+        "journal_operation_id": journal_operation_id,
+        "state": state_value,
+        "limitations": [
+            "native resume verifies the recorded hold checkpoint and restores the persisted phase, and records budget/resume options; the live worker, scheduler and agent runner that would consume them are not ported"
+        ],
+    }))
+}
+
+/// Native `job_operation` read action `state`/`status`: full job state plus journal/artifacts.
+pub fn job_operation_state(job_dir: &str, action: &str) -> Result<Value, String> {
+    let mut value = job_state(job_dir, true, None)?;
+    if let Some(object) = value.as_object_mut() {
+        object.insert("action".to_string(), json!(action));
+    }
+    Ok(value)
+}
+
+/// Native `job_operation` read action `journal`: return the job journal records (bounded tail).
+pub fn job_operation_journal(job_dir: &str, limit: Option<usize>) -> Result<Value, String> {
+    use crate::job_runtime::JournalRecord;
+    if let Some(limit) = limit {
+        if limit == 0 || limit > 1000 {
+            return Err(value_error("journal count must be between 1 and 1000"));
+        }
+    }
+    let directory = job_directory(job_dir)?;
+    let store = crate::job_runtime::JobStore::new(&directory);
+    let config = store
+        .read_config()
+        .map_err(|error| format!("{error:#}"))?;
+    let records = store
+        .journal()
+        .read_records(false)
+        .map_err(|error| format!("{error:#}"))?;
+    let max = limit.unwrap_or(1000);
+    let total = records.len();
+    let start = total.saturating_sub(max);
+    let shown = records[start..].to_vec();
+    let session_count = records
+        .iter()
+        .filter(|record| matches!(record, JournalRecord::Session { .. }))
+        .count();
+    let operation_count = total - session_count;
+    Ok(json!({
+        "schema_version": SCHEMA_VERSION,
+        "operation": "job_operation",
+        "action": "journal",
+        "job_dir": clean_absolute_display(&directory),
+        "job_id": config.job_id,
+        "journal_path": clean_absolute_display(&store.journal_path()),
+        "record_count": total,
+        "returned_count": shown.len(),
+        "truncated": shown.len() < total,
+        "session_count": session_count,
+        "operation_count": operation_count,
+        "records": shown,
+    }))
+}
+
+// ---------------------------------------------------------------------------
+// Native discover_performance_claims (bounded static working-tree scan)
+// ---------------------------------------------------------------------------
+
+const PERF_MAX_FILES: usize = 4000;
+const PERF_MAX_DEPTH: usize = 24;
+const PERF_MAX_FILE_BYTES: u64 = 512 * 1024;
+const PERF_MAX_CANDIDATES_PER_KIND: usize = 200;
+const PERF_MAX_PER_FILE: usize = 25;
+const PERF_MAX_LINE_CHARS: usize = 500;
+
+static PERF_HEADING_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(#{1,6})\s+(.*?)\s*#*\s*$").expect("heading regex")
+});
+static PERF_UNIT_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)\b\d+(?:\.\d+)?\s*(?:ns|µs|us|ms|s|secs?|seconds?|min|minutes?|kb/s|mb/s|gb/s|ops/s|ops/sec|req/s|rps|fps|p50|p95|p99|x)\b",
+    )
+    .expect("unit regex")
+});
+static PERF_TIMES_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b\d+(?:\.\d+)?\s*(?:x|times|%|percent)\s+(?:faster|slower|speedup|speed-up|improvement|reduction)\b")
+        .expect("times regex")
+});
+static PERF_UNDERLINE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^[=\-~^]{3,}\s*$").expect("underline regex")
+});
+
+fn perf_language(relative: &str) -> &'static str {
+    let lower = relative.to_ascii_lowercase();
+    let base = lower.rsplit('/').next().unwrap_or(&lower);
+    let ext = base.rsplit_once('.').map(|(_, ext)| ext).unwrap_or("");
+    match ext {
+        "py" | "pyi" => "python",
+        "js" | "jsx" | "mjs" | "cjs" => "javascript",
+        "ts" | "tsx" | "mts" | "cts" => "typescript",
+        "rs" => "rust",
+        "go" => "go",
+        "c" | "h" => "c",
+        "cc" | "cpp" | "cxx" | "hpp" | "hh" => "cpp",
+        "md" | "markdown" => "markdown",
+        "rst" => "rst",
+        "json" => "json",
+        "toml" => "toml",
+        "yml" | "yaml" => "yaml",
+        "sh" | "bash" => "shell",
+        "ps1" => "powershell",
+        "bat" | "cmd" => "batch",
+        "txt" => "text",
+        "java" => "java",
+        "cs" => "csharp",
+        "rb" => "ruby",
+        "cmake" => "cmake",
+        _ if base == "cmakelists.txt" || base == "makefile" || base == "justfile" => "build",
+        _ => "other",
+    }
+}
+
+fn perf_is_doc(relative: &str) -> bool {
+    let lower = relative.to_ascii_lowercase();
+    let base = lower.rsplit('/').next().unwrap_or(&lower);
+    let ext = base.rsplit_once('.').map(|(_, ext)| ext).unwrap_or("");
+    if base.starts_with("readme") {
+        return true;
+    }
+    if matches!(ext, "md" | "markdown" | "rst" | "adoc") {
+        return true;
+    }
+    ext == "txt" && (lower.starts_with("docs/") || lower.starts_with("doc/") || lower.contains("/docs/"))
+}
+
+fn perf_is_code(relative: &str) -> bool {
+    matches!(
+        perf_language(relative),
+        "python"
+            | "javascript"
+            | "typescript"
+            | "rust"
+            | "go"
+            | "c"
+            | "cpp"
+            | "java"
+            | "csharp"
+            | "ruby"
+    )
+}
+
+fn perf_is_automation(relative: &str) -> bool {
+    let lower = relative.to_ascii_lowercase();
+    let base = lower.rsplit('/').next().unwrap_or(&lower);
+    let ext = base.rsplit_once('.').map(|(_, ext)| ext).unwrap_or("");
+    if matches!(ext, "sh" | "bash" | "ps1" | "bat" | "cmd") {
+        return true;
+    }
+    if base == "package.json"
+        || base == "pyproject.toml"
+        || base == "cargo.toml"
+        || base == "tox.ini"
+        || base == "noxfile.py"
+        || base == "setup.cfg"
+        || base == "makefile"
+        || base == "gnumakefile"
+        || base == "justfile"
+        || base == "taskfile.yml"
+        || base == "taskfile.yaml"
+        || base == "cmakelists.txt"
+        || base == "meson.build"
+        || base == "build.gradle"
+        || base == "build.gradle.kts"
+        || base == "pom.xml"
+        || base == ".gitlab-ci.yml"
+        || base == "azure-pipelines.yml"
+        || base == "asv.conf.json"
+    {
+        return true;
+    }
+    (lower.starts_with(".github/workflows/") && matches!(ext, "yml" | "yaml"))
+        || (lower.starts_with(".circleci/") && matches!(ext, "yml" | "yaml"))
+}
+
+fn perf_path_names_measure(relative: &str) -> bool {
+    let lower = relative.to_ascii_lowercase();
+    let name = lower.rsplit('/').next().unwrap_or(&lower);
+    name.starts_with("profile")
+        || ["bench", "perf", "speed", "timing"]
+            .iter()
+            .any(|token| name.contains(token))
+}
+
+fn perf_push_candidate(
+    candidates: &mut Vec<Value>,
+    kind: &'static str,
+    counts: &mut BTreeMap<&'static str, usize>,
+    file: &str,
+    line: usize,
+    reason: &str,
+    text: &str,
+    idiom: Option<&str>,
+    warnings: &mut Vec<String>,
+    capped: &mut BTreeSet<&'static str>,
+) {
+    let count = counts.entry(kind).or_default();
+    if *count >= PERF_MAX_CANDIDATES_PER_KIND {
+        if capped.insert(kind) {
+            warnings.push(format!(
+                "candidate limit reached for kind {kind} ({PERF_MAX_CANDIDATES_PER_KIND}); further candidates of this kind are not listed"
+            ));
+        }
+        return;
+    }
+    *count += 1;
+    let mut candidate = Map::new();
+    candidate.insert("kind".to_string(), json!(kind));
+    candidate.insert("file".to_string(), json!(file));
+    candidate.insert("line".to_string(), json!(line));
+    candidate.insert("reason".to_string(), json!(reason));
+    candidate.insert("text".to_string(), json!(truncate_chars(text, PERF_MAX_LINE_CHARS)));
+    if let Some(idiom) = idiom {
+        candidate.insert("idiom".to_string(), json!(idiom));
+    }
+    candidates.push(Value::Object(candidate));
+}
+
+fn perf_doc_statement(lower: &str) -> Option<&'static str> {
+    const MEASURES: [&str; 20] = [
+        "throughput",
+        "latency",
+        "overhead",
+        "faster",
+        "slower",
+        "speed",
+        "performance",
+        "benchmark",
+        "benchmarks",
+        "ops/s",
+        "ops/sec",
+        "requests/s",
+        "req/s",
+        "ns/op",
+        "ms/op",
+        "scales",
+        "bandwidth",
+        "p50",
+        "p95",
+        "p99",
+    ];
+    if MEASURES.iter().any(|measure| lower.contains(measure)) {
+        Some("documentation line mentions performance")
+    } else if PERF_UNIT_RE.is_match(lower) || PERF_TIMES_RE.is_match(lower) {
+        Some("documentation line gives a number with a unit or speed comparison")
+    } else {
+        None
+    }
+}
+
+fn perf_benchmark_idiom(_relative: &str, line: &str, lang: &str, asv_file: bool) -> Option<&'static str> {
+    let lower = line.to_ascii_lowercase();
+    let trimmed = lower.trim_start();
+    if matches!(lang, "python")
+        && (trimmed.starts_with("def time_") || trimmed.starts_with("async def time_"))
+    {
+        return Some("asv-benchmark");
+    }
+    if lang == "python" && trimmed.starts_with("class ") && asv_file {
+        return Some("asv-benchmark");
+    }
+    if trimmed.starts_with("def benchmark_")
+        || trimmed.starts_with("def bench_")
+        || trimmed.starts_with("async def benchmark_")
+        || trimmed.starts_with("async def bench_")
+        || trimmed.starts_with("function benchmark_")
+        || trimmed.starts_with("function bench_")
+        || trimmed.starts_with("fn benchmark_")
+        || trimmed.starts_with("fn bench_")
+        || trimmed.starts_with("func benchmark_")
+        || trimmed.starts_with("func bench_")
+    {
+        return Some("benchmark-function");
+    }
+    if lang == "go" && line.trim_start().starts_with("func Benchmark") {
+        return Some("go-benchmark");
+    }
+    if line.contains("Deno.bench") {
+        return Some("deno-bench");
+    }
+    if line.contains("@Benchmark") || lower.contains("org.openjdk.jmh") {
+        return Some("jmh");
+    }
+    if line.contains("[Benchmark]") || lower.contains("benchmarkdotnet") || lower.contains("benchmarkrunner") {
+        return Some("benchmarkdotnet");
+    }
+    if line.contains("benchmark::") {
+        return Some("google-benchmark");
+    }
+    if line.contains("BENCHMARK(") || line.contains("BENCHMARK_ADVANCED(") {
+        return Some(if asv_file { "catch2" } else { "benchmark-macro" });
+    }
+    if lower.contains("nanobench") {
+        return Some("nanobench");
+    }
+    if line.contains("#[bench]") {
+        return Some("rust-benches");
+    }
+    if line.contains("criterion_group!") || line.contains("criterion_main!") || lower.contains("use criterion") || line.contains("criterion::") {
+        return Some("criterion");
+    }
+    if line.contains("divan::") || line.contains("#[divan::bench") {
+        return Some("divan");
+    }
+    if lower.contains("pytest_benchmark") || lower.contains("pytest-benchmark") || (lang == "python" && lower.contains("(benchmark")) {
+        return Some("pytest-benchmark");
+    }
+    if lower.contains("pyperf") {
+        return Some("pyperf");
+    }
+    if lower.contains("timeit") {
+        return Some("timeit");
+    }
+    if matches!(lang, "javascript" | "typescript") {
+        if lower.contains("tinybench") || lower.contains(".bench(") && lower.contains("tinybench") {
+            return Some("tinybench");
+        }
+        if line.contains("bench(") || line.contains("bench.skip(") {
+            return Some("vitest-bench");
+        }
+        if lower.contains("tinybench") {
+            return Some("tinybench");
+        }
+    }
+    if matches!(lang, "c" | "cpp") {
+        if let Some(index) = lower.find("bench") {
+            let before_ok = index == 0 || !lower.as_bytes()[index - 1].is_ascii_alphanumeric();
+            if before_ok {
+                let after = &lower[index + 5..];
+                let suffix_len: usize = after
+                    .chars()
+                    .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_')
+                    .map(char::len_utf8)
+                    .sum();
+                if after[suffix_len..].trim_start().starts_with('(') {
+                    return Some("c-benchmark-function");
+                }
+            }
+        }
+        if lower.contains("--bench")
+            || lower.contains(" perf ")
+            || lower.contains("perf,")
+            || lower.contains("perf\"")
+        {
+            return Some("profiling-tool-or-option");
+        }
+    }
+    None
+}
+
+fn perf_automation_idiom(lower: &str) -> Option<&'static str> {
+    if lower.contains("--benchmark") || lower.contains("pytest-benchmark") || lower.contains("pytest_benchmark") {
+        Some("pytest-benchmark")
+    } else if lower.contains("cargo bench") || lower.contains("[[bench]]") {
+        Some("cargo-bench")
+    } else if lower.contains("go test") && lower.contains("-bench") {
+        Some("go-benchmark")
+    } else if lower.contains("timeit") {
+        Some("timeit")
+    } else if lower.contains("pyperf") {
+        Some("pyperf")
+    } else if lower.contains("criterion") {
+        Some("criterion")
+    } else if lower.contains("divan") {
+        Some("divan")
+    } else if lower.contains("hyperfine") {
+        Some("hyperfine")
+    } else if lower.contains("asv ") || lower.contains("asv\n") || lower.ends_with("asv") {
+        Some("asv")
+    } else {
+        None
+    }
+}
+
+fn perf_scan_file(
+    relative: &str,
+    text: &str,
+    candidates: &mut Vec<Value>,
+    counts: &mut BTreeMap<&'static str, usize>,
+    warnings: &mut Vec<String>,
+    capped: &mut BTreeSet<&'static str>,
+    complete: &mut bool,
+) {
+    let lang = perf_language(relative);
+    let lower_path = relative.to_ascii_lowercase();
+    let is_doc = perf_is_doc(relative);
+    let is_code = perf_is_code(relative);
+    let is_automation = perf_is_automation(relative);
+    let is_shell = lower_path.ends_with(".sh")
+        || lower_path.ends_with(".bash")
+        || lower_path.ends_with(".ps1")
+        || lower_path.ends_with(".bat")
+        || lower_path.ends_with(".cmd");
+    let in_test = lower_path.split('/').any(|part| part == "tests" || part == "test")
+        || lower_path
+            .rsplit('/')
+            .next()
+            .is_some_and(|base| base.starts_with("test_") || base.contains("_test.") || base.contains(".test."));
+    let in_example = lower_path.split('/').any(|part| part == "examples" || part == "example");
+    let placement = if is_code && in_test {
+        ", in a test file"
+    } else if is_code && in_example {
+        ", in an example"
+    } else {
+        ""
+    };
+    let asv_file = text.lines().any(|line| {
+        let trimmed = line.trim_start();
+        trimmed.starts_with("def time_") || trimmed.starts_with("async def time_")
+    });
+    let catch2_file = text.to_ascii_lowercase().contains("catch2");
+    let mut per_file = 0usize;
+    let mut doc_heading_perf = false;
+    let mut in_code_block = false;
+    for (index, raw_line) in text.lines().enumerate() {
+        let line_no = index + 1;
+        let line = raw_line.trim_end_matches('\r');
+        let trimmed = line.trim();
+        if is_doc {
+            if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+                in_code_block = !in_code_block;
+                continue;
+            }
+            if let Some(captures) = PERF_HEADING_RE.captures(trimmed) {
+                let heading = captures.get(2).map(|m| m.as_str().to_ascii_lowercase()).unwrap_or_default();
+                doc_heading_perf = ["perform", "speed", "benchmark", "latency", "throughput", "overhead", "timing"]
+                    .iter()
+                    .any(|word| heading.contains(word));
+                continue;
+            }
+            if trimmed.is_empty() || PERF_UNDERLINE_RE.is_match(trimmed) {
+                continue;
+            }
+            if per_file >= PERF_MAX_PER_FILE {
+                if !warnings.iter().any(|warning| warning.contains(relative)) {
+                    warnings.push(format!(
+                        "per-file candidate limit reached for {relative}; some candidates were not listed"
+                    ));
+                }
+                *complete = false;
+                break;
+            }
+            if trimmed.starts_with("http://")
+                || trimmed.starts_with("https://")
+                || trimmed.starts_with("[![")
+                || trimmed.starts_with("![")
+            {
+                continue;
+            }
+            let lower = trimmed.to_ascii_lowercase();
+            if let Some(base_reason) = perf_doc_statement(&lower) {
+                let mut reason = base_reason.to_string();
+                if doc_heading_perf {
+                    reason.push_str(", under a performance heading");
+                }
+                if in_code_block {
+                    reason.push_str(", in a code block or example output");
+                }
+                perf_push_candidate(
+                    candidates,
+                    "statement",
+                    counts,
+                    relative,
+                    line_no,
+                    &reason,
+                    trimmed,
+                    None,
+                    warnings,
+                    capped,
+                );
+                per_file += 1;
+            }
+            continue;
+        }
+        if is_code {
+            if per_file >= PERF_MAX_PER_FILE {
+                if !warnings.iter().any(|warning| warning.contains(relative)) {
+                    warnings.push(format!(
+                        "per-file candidate limit reached for {relative}; some candidates were not listed"
+                    ));
+                }
+                *complete = false;
+                break;
+            }
+            let mut idiom = perf_benchmark_idiom(relative, line, lang, asv_file);
+            if idiom.is_none() && catch2_file && (line.contains("BENCHMARK(") || line.contains("BENCHMARK_ADVANCED(")) {
+                idiom = Some("catch2");
+            }
+            if let Some(idiom) = idiom {
+                let reason = format!("benchmark code{placement} ({idiom})");
+                perf_push_candidate(
+                    candidates,
+                    "benchmark",
+                    counts,
+                    relative,
+                    line_no,
+                    &reason,
+                    trimmed,
+                    Some(idiom),
+                    warnings,
+                    capped,
+                );
+                per_file += 1;
+            }
+        }
+        if is_automation && per_file < PERF_MAX_PER_FILE {
+            let lower = trimmed.to_ascii_lowercase();
+            if lower.trim().is_empty() || lower.trim_start().starts_with('#') {
+                continue;
+            }
+            let matches_keyword = [
+                "bench",
+                "perf",
+                "speed",
+                "timing",
+                "timeit",
+                "pyperf",
+                "criterion",
+                "divan",
+                "hyperfine",
+                "asv",
+                "wrk",
+                "vegeta",
+                "locust",
+                "jmeter",
+            ]
+            .iter()
+            .any(|keyword| lower.contains(keyword));
+            let shell_start = is_shell && PERF_SHELL_COMMAND_RE.is_match(trimmed);
+            if matches_keyword && (!is_shell || shell_start) {
+                let reason = if is_shell {
+                    "shell script line starts or names a measuring program or task"
+                } else {
+                    "automation line names a benchmark or performance task"
+                };
+                let idiom = perf_automation_idiom(&lower);
+                perf_push_candidate(
+                    candidates,
+                    "automation",
+                    counts,
+                    relative,
+                    line_no,
+                    reason,
+                    trimmed,
+                    idiom,
+                    warnings,
+                    capped,
+                );
+                per_file += 1;
+            }
+        }
+    }
+}
+
+static PERF_SHELL_COMMAND_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)(?:^|[;&|]\s*)(?:[\w./\\-]*(?:bench|perf|speed|timing)[\w./\\-]*|cargo\s+bench|go\s+test\s+-bench|pytest\b.*--benchmark|hyperfine|wrk|vegeta|locust|jmeter|k6|pyperf|asv)\b")
+        .expect("shell command regex")
+});
+
+fn perf_walk(
+    root: &Path,
+    directory: &Path,
+    relative_prefix: &str,
+    depth: usize,
+    state: &mut PerfWalkState,
+) {
+    if depth > PERF_MAX_DEPTH {
+        state.complete = false;
+        if state.depth_warning {
+            state.depth_warning = false;
+            state
+                .warnings
+                .push(format!("directory depth limit {PERF_MAX_DEPTH} reached; deeper files were not scanned"));
+        }
+        return;
+    }
+    let entries = match fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(error) => {
+            state.complete = false;
+            state
+                .warnings
+                .push(format!("cannot read directory {relative_prefix}: {error}"));
+            return;
+        }
+    };
+    let mut paths: Vec<PathBuf> = entries
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .collect();
+    paths.sort();
+    for path in paths {
+        if state.files_seen >= PERF_MAX_FILES {
+            state.complete = false;
+            if !state.files_warning {
+                state.files_warning = true;
+                state.warnings.push(format!(
+                    "file limit {PERF_MAX_FILES} reached; further files were not read"
+                ));
+            }
+            return;
+        }
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let relative = if relative_prefix.is_empty() {
+            name.clone()
+        } else {
+            format!("{relative_prefix}/{name}")
+        };
+        let meta = match fs::symlink_metadata(&path) {
+            Ok(meta) => meta,
+            Err(error) => {
+                state.complete = false;
+                state.warnings.push(format!("cannot inspect {relative}: {error}"));
+                continue;
+            }
+        };
+        if meta.file_type().is_symlink() {
+            state.symlinks_skipped += 1;
+            continue;
+        }
+        if meta.is_dir() {
+            if name == ".git" || name == ".nanolize" {
+                continue;
+            }
+            if perf_path_names_measure(&relative) {
+                perf_push_candidate(
+                    &mut state.candidates,
+                    "benchmark",
+                    &mut state.counts,
+                    &relative,
+                    0,
+                    "directory name says benchmark, performance, speed or timing",
+                    &relative,
+                    None,
+                    &mut state.warnings,
+                    &mut state.capped,
+                );
+            }
+            perf_walk(root, &path, &relative, depth + 1, state);
+            continue;
+        }
+        if !meta.is_file() {
+            continue;
+        }
+        if perf_path_names_measure(&name) || name.eq_ignore_ascii_case("asv.conf.json") {
+            let is_asv = name.eq_ignore_ascii_case("asv.conf.json");
+            perf_push_candidate(
+                &mut state.candidates,
+                "benchmark",
+                &mut state.counts,
+                &relative,
+                0,
+                if is_asv {
+                    "asv configuration file"
+                } else {
+                    "file name says benchmark, performance, speed or timing or starts with profile"
+                },
+                &relative,
+                if is_asv { Some("asv-config") } else { None },
+                &mut state.warnings,
+                &mut state.capped,
+            );
+        }
+        if meta.len() > PERF_MAX_FILE_BYTES {
+            state.complete = false;
+            state.unread_files += 1;
+            if state.large_file_warnings < 5 {
+                state.large_file_warnings += 1;
+                state.warnings.push(format!(
+                    "file larger than {PERF_MAX_FILE_BYTES} bytes was not read: {relative}"
+                ));
+            }
+            continue;
+        }
+        let bytes = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                state.complete = false;
+                state.unread_files += 1;
+                if state.unread_warnings < 5 {
+                    state.unread_warnings += 1;
+                    state.warnings.push(format!("cannot read {relative}: {error}"));
+                }
+                continue;
+            }
+        };
+        if bytes.iter().take(4096).any(|byte| *byte == 0) {
+            state.binary_files += 1;
+            continue;
+        }
+        let text = match std::str::from_utf8(&bytes) {
+            Ok(text) => text,
+            Err(_) => {
+                state.binary_files += 1;
+                continue;
+            }
+        };
+        state.files_seen += 1;
+        state.files_read += 1;
+        *state
+            .languages
+            .entry(perf_language(&relative).to_string())
+            .or_insert(0) += 1;
+        perf_scan_file(
+            &relative,
+            text,
+            &mut state.candidates,
+            &mut state.counts,
+            &mut state.warnings,
+            &mut state.capped,
+            &mut state.complete,
+        );
+    }
+    let _ = root;
+}
+
+struct PerfWalkState {
+    candidates: Vec<Value>,
+    counts: BTreeMap<&'static str, usize>,
+    languages: BTreeMap<String, u64>,
+    warnings: Vec<String>,
+    capped: BTreeSet<&'static str>,
+    files_seen: usize,
+    files_read: u64,
+    binary_files: usize,
+    unread_files: usize,
+    symlinks_skipped: usize,
+    complete: bool,
+    depth_warning: bool,
+    files_warning: bool,
+    large_file_warnings: usize,
+    unread_warnings: usize,
+}
+
+fn validate_new_json_output_path(output: &str, root_path: &str) -> Result<PathBuf, String> {
+    if output.is_empty() || output.contains('\0') {
+        return Err(value_error("output must be a nonempty path"));
+    }
+    if !output.to_ascii_lowercase().ends_with(".json") {
+        return Err(value_error("output must name a new .json file"));
+    }
+    let root_resolved = resolve_absolute(root_path);
+    let root_text = root_resolved.to_string_lossy().into_owned();
+    let root = PathBuf::from(root_text.strip_prefix(r"\\?\").unwrap_or(&root_text));
+    let expanded = expand_user(output);
+    let absolute_output = lexical_absolute(&expanded);
+    if absolute_output
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .is_some_and(|parent| !parent.is_dir())
+    {
+        return Err(os_error(format!(
+            "output directory does not exist: {}",
+            absolute_output
+                .parent()
+                .map(|parent| parent.display().to_string())
+                .unwrap_or_default()
+        )));
+    }
+    if absolute_output.exists() {
+        return Err(value_error(format!(
+            "output file already exists: {}",
+            absolute_output.display()
+        )));
+    }
+    let inside_repository = display_starts_with_ci(&absolute_output, &root);
+    let under_nanolize = display_starts_with_ci(&absolute_output, &root.join(".nanolize"));
+    if inside_repository && !under_nanolize {
+        return Err(value_error(
+            "output must be outside the repository or under its .nanolize directory",
+        ));
+    }
+    Ok(absolute_output)
+}
+
+fn write_new_json_output(
+    full: &Value,
+    output: &str,
+    root_path: &str,
+    left_out: &[&str],
+) -> Result<Value, String> {
+    let absolute_output = validate_new_json_output_path(output, root_path)?;
+    let mut bytes = serde_json::to_vec_pretty(full)
+        .map_err(|error| value_error(format!("cannot encode output: {error}")))?;
+    bytes.push(b'\n');
+    fs::write(&absolute_output, bytes).map_err(|error| os_error(error.to_string()))?;
+    let mut answer = match full {
+        Value::Object(map) => map.clone(),
+        _ => return Err(value_error("output document must be a JSON object")),
+    };
+    for key in left_out {
+        answer.remove(*key);
+    }
+    answer.insert(
+        "output_path".to_string(),
+        json!(clean_absolute_display(&absolute_output)),
+    );
+    answer.insert("left_out".to_string(), json!(left_out));
+    Ok(Value::Object(answer))
+}
+
+/// Native `discover_performance_claims`: bounded static working-tree scan for documentation
+/// performance statements, benchmark code/names and automation lines. No target file is
+/// imported, executed or followed through a symlink.
+pub fn discover_performance_claims(path: &str, output: Option<&str>) -> Result<Value, String> {
+    if path.trim().is_empty() || path.contains('\0') {
+        return Err(value_error("path must be a nonempty path"));
+    }
+    let raw = lexical_absolute(&expand_user(path));
+    if let Ok(meta) = fs::symlink_metadata(&raw) {
+        if meta.file_type().is_symlink() {
+            return Err(value_error("path must not be a symbolic link"));
+        }
+    }
+    let root = resolve_absolute(path);
+    match fs::symlink_metadata(&root) {
+        Ok(meta) if meta.is_dir() => {}
+        Ok(_) => return Err(value_error(format!("path is not a directory: {}", root.display()))),
+        Err(_) => {
+            return Err(format!(
+                "FileNotFoundError: path not found: {}",
+                root.display()
+            ))
+        }
+    }
+    let mut state = PerfWalkState {
+        candidates: Vec::new(),
+        counts: BTreeMap::new(),
+        languages: BTreeMap::new(),
+        warnings: Vec::new(),
+        capped: BTreeSet::new(),
+        files_seen: 0,
+        files_read: 0,
+        binary_files: 0,
+        unread_files: 0,
+        symlinks_skipped: 0,
+        complete: true,
+        depth_warning: true,
+        files_warning: false,
+        large_file_warnings: 0,
+        unread_warnings: 0,
+    };
+    perf_walk(&root, &root, "", 0, &mut state);
+    state.warnings.push(
+        "native static scan reads the working tree directly; Git tracking was not consulted, so untracked files may be included".to_string(),
+    );
+    state.complete = false;
+    if state.symlinks_skipped > 0 {
+        state.warnings.push(format!(
+            "{} symbolic link(s) were not followed",
+            state.symlinks_skipped
+        ));
+    }
+    if state.binary_files > 0 {
+        state.warnings.push(format!(
+            "{} binary or non-UTF-8 file(s) were not read",
+            state.binary_files
+        ));
+    }
+    if state.unread_files > state.unread_warnings as usize && state.unread_warnings > 0 {
+        state.warnings.push(format!(
+            "{} file(s) were not read (larger than bound or unreadable)",
+            state.unread_files
+        ));
+    }
+    state.candidates.sort_by(|left, right| {
+        let key = |value: &Value| {
+            (
+                value.get("kind").and_then(Value::as_str).unwrap_or("").to_string(),
+                value.get("file").and_then(Value::as_str).unwrap_or("").to_string(),
+                value.get("line").and_then(Value::as_u64).unwrap_or(0),
+                value.get("text").and_then(Value::as_str).unwrap_or("").to_string(),
+            )
+        };
+        key(left).cmp(&key(right))
+    });
+    let candidate_summary = json!({
+        "statement": state.counts.get("statement").copied().unwrap_or(0),
+        "benchmark": state.counts.get("benchmark").copied().unwrap_or(0),
+        "automation": state.counts.get("automation").copied().unwrap_or(0),
+    });
+    let result = json!({
+        "schema_version": SCHEMA_VERSION,
+        "operation": "discover_performance_claims",
+        "path": clean_absolute_display(&root),
+        "summary": {
+            "files": state.files_read,
+            "files_read_by_language": state.languages,
+            "candidates": candidate_summary,
+        },
+        "candidates": state.candidates,
+        "complete": state.complete,
+        "warnings": state.warnings,
+    });
+    match output {
+        Some(output) => write_new_json_output(&result, output, path, &["candidates"]),
+        None => Ok(result),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Native run_dashboard_status (stored run-state read only)
+// ---------------------------------------------------------------------------
+
+const MAX_RUN_RECORD_BYTES: usize = 4 * 1024 * 1024;
+
+fn valid_run_identifier(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 100
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+}
+
+fn sanitized_run_record(record: &Map<String, Value>) -> Value {
+    const KEYS: [&str; 30] = [
+        "run_id",
+        "status",
+        "stage",
+        "current_stage",
+        "state",
+        "title",
+        "language",
+        "started_at",
+        "updated_at",
+        "created_at",
+        "steps",
+        "metrics",
+        "history",
+        "summary",
+        "review_id",
+        "review",
+        "linked_review",
+        "job_id",
+        "job",
+        "newest_job",
+        "jobs",
+        "stages",
+        "progress",
+        "url",
+        "local_url",
+        "port",
+        "api_only",
+        "public",
+        "error",
+        "next_step",
+    ];
+    let mut shown = Map::new();
+    for key in KEYS {
+        if let Some(value) = record.get(key) {
+            shown.insert(key.to_string(), value.clone());
+        }
+    }
+    Value::Object(shown)
+}
+
+/// Native `run_dashboard_status`: read a stored run record under `<state_root>/runs/<run_id>/`
+/// without starting a dashboard service or modifying any job.
+pub fn run_dashboard_status(state_root: &str, run_id: &str) -> Result<Value, String> {
+    if state_root.trim().is_empty() || state_root.contains('\0') {
+        return Err(value_error("state_root must be a nonempty path"));
+    }
+    if !valid_run_identifier(run_id) {
+        return Err(value_error(
+            "run_id must be non-empty letters, digits, '_' or '-'",
+        ));
+    }
+    let raw_root = lexical_absolute(&expand_user(state_root));
+    if let Ok(meta) = fs::symlink_metadata(&raw_root) {
+        if meta.file_type().is_symlink() {
+            return Err(value_error("state_root must not be a symbolic link"));
+        }
+    }
+    let root = resolve_absolute(state_root);
+    match fs::symlink_metadata(&root) {
+        Ok(meta) if meta.is_dir() => {}
+        Ok(_) => {
+            return Err(value_error(format!(
+                "state_root is not a directory: {}",
+                root.display()
+            )))
+        }
+        Err(_) => {
+            return Err(format!(
+                "FileNotFoundError: state_root not found: {}",
+                root.display()
+            ))
+        }
+    }
+    let run_dir = root.join("runs").join(run_id);
+    let candidates = [
+        run_dir.join("state.json"),
+        run_dir.join("run.json"),
+        run_dir.join("receipt.json"),
+        root.join("runs").join(format!("{run_id}.json")),
+    ];
+    let mut checked = Vec::new();
+    for candidate in candidates {
+        checked.push(clean_absolute_display(&candidate));
+        match fs::symlink_metadata(&candidate) {
+            Err(_) => continue,
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(value_error(format!(
+                    "run state file must not be a symbolic link: {}",
+                    candidate.display()
+                )))
+            }
+            Ok(meta) if !meta.is_file() => continue,
+            Ok(_) => {}
+        }
+        let record = read_json_object_limited(&candidate, MAX_RUN_RECORD_BYTES)?;
+        let shown = sanitized_run_record(&record);
+        let find = |keys: &[&str]| -> Value {
+            for key in keys {
+                if let Some(value) = record.get(*key) {
+                    if !value.is_null() {
+                        return value.clone();
+                    }
+                }
+            }
+            if let Some(Value::Object(state)) = record.get("state") {
+                for key in keys {
+                    if let Some(value) = state.get(*key) {
+                        if !value.is_null() {
+                            return value.clone();
+                        }
+                    }
+                }
+            }
+            Value::Null
+        };
+        let status = find(&["status"]);
+        let current_stage = find(&["current_stage", "stage"]);
+        let review = find(&["review_id", "review", "linked_review"]);
+        let mut job = find(&["newest_job", "job", "job_id"]);
+        if job.is_null() {
+            if let Some(Value::Array(jobs)) = record.get("jobs") {
+                if let Some(last) = jobs.last() {
+                    job = last.clone();
+                }
+            }
+        }
+        return Ok(json!({
+            "schema_version": SCHEMA_VERSION,
+            "operation": "run_dashboard_status",
+            "state_root": clean_absolute_display(&root),
+            "run_id": run_id,
+            "status": status,
+            "current_stage": current_stage,
+            "stage": current_stage,
+            "review": review,
+            "job": job,
+            "run": shown,
+            "limitations": [
+                "native run_dashboard_status reads a stored run-state JSON file only; the run-dashboard HTTP service and run registry writer are not ported, so no live page is probed and no job is started, repaired or edited"
+            ],
+        }));
+    }
+    Err(format!(
+        "FileNotFoundError: run state not found for run_id {run_id} (checked: {})",
+        checked.join(", ")
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

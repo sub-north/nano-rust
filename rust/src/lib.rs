@@ -5,6 +5,7 @@
 //! can be wired into the binary incrementally without changing current CLI behavior.
 
 pub mod job_runtime;
+pub mod live_runtime;
 pub mod mcp;
 pub mod operations;
 pub mod runners;

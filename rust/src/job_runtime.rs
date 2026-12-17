@@ -9,18 +9,23 @@
 //!   records in `artifacts/<kind>-<n>.json`.
 //! - `JobWorkspaces`: original/candidate worktree directories, branch-name and relative-path
 //!   validation, and directory-only create/check helpers. No destructive Git operation is run.
-//! - A deterministic job-runner step loop skeleton that advances phases/stages and persists each
-//!   transition; it never spawns a coding agent or a check process.
+//! - A deterministic job-runner step loop that advances phases/stages and persists each
+//!   transition. When the job config carries validated `checks` (from `verification`), the
+//!   verifying stage runs them against the candidate worktree through `verification::run_check` /
+//!   `run_repeated`, records a SHA-256 `verification` artifact and a job-journal operation, and
+//!   fails the job when a check fails. Without configured checks the skeleton behavior is
+//!   unchanged. It never spawns a coding agent.
 //!
 //! Not yet implemented (deliberately left for later integration):
-//! - Running coding agents / process supervision, timeouts, budgets, and cancellation.
+//! - Running coding agents / process supervision, budgets, and cancellation (the review/job
+//!   controller in `live_runtime` adds a bounded external runner spec and hold/resume/cancel).
 //! - Real Git worktree/branch creation, checkpoint/reset/commit/archive operations.
-//! - Check execution and verification comparison integration, plus MCP tool dispatch, owner
-//!   requests, background operations, and cross-process job locking.
+//! - MCP tool dispatch, owner requests, background operations, and cross-process job locking.
 //! - Full compatibility with the Python journal's nested `start`/`saved` lines; this slice stores
 //!   request ids beside monotonic `op-<seq>` ids instead of using the request id as the operation
 //!   id.
 
+use crate::verification::{self, CheckDefinition, RunOptions};
 use anyhow::{Context, Result, bail, ensure};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -43,6 +48,7 @@ pub const ORIGINAL_WORKTREE_DIR: &str = "original-worktree";
 pub const REQUESTS_DIR: &str = "requests";
 
 pub const MAX_REQUEST_ID_LEN: usize = 100;
+pub const MAX_CHECK_REPEATS: u32 = 20;
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -223,6 +229,14 @@ fn default_max_attempts() -> u32 {
     1
 }
 
+fn default_check_repeats() -> u32 {
+    1
+}
+
+fn is_one(value: &u32) -> bool {
+    *value == 1
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct JobConfig {
     pub job_id: String,
@@ -237,6 +251,12 @@ pub struct JobConfig {
     pub selection: Value,
     #[serde(default = "default_max_attempts")]
     pub max_attempts: u32,
+    /// Validated candidate checks (from `verification::parse_checks`) run during verification.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub checks: Vec<CheckDefinition>,
+    /// Number of runs per check when verifying (1 = single `run_check`; >1 = `run_repeated`).
+    #[serde(default = "default_check_repeats", skip_serializing_if = "is_one")]
+    pub check_repeats: u32,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub extra: BTreeMap<String, Value>,
 }
@@ -258,6 +278,8 @@ impl JobConfig {
             strategy: default_strategy(),
             selection: Value::Null,
             max_attempts: default_max_attempts(),
+            checks: Vec::new(),
+            check_repeats: default_check_repeats(),
             extra: BTreeMap::new(),
         }
     }
@@ -276,6 +298,14 @@ impl JobConfig {
         validate_branch_name(&self.branch)?;
         ensure!(!self.strategy.trim().is_empty(), "strategy must not be empty");
         ensure!(self.max_attempts > 0, "max_attempts must be at least 1");
+        ensure!(
+            (1..=MAX_CHECK_REPEATS).contains(&self.check_repeats),
+            "check_repeats must be between 1 and {MAX_CHECK_REPEATS}"
+        );
+        if !self.checks.is_empty() {
+            verification::validate_checks(&self.checks)
+                .map_err(|error| anyhow::anyhow!("invalid checks: {error}"))?;
+        }
         Ok(())
     }
 
@@ -1102,6 +1132,162 @@ impl JobWorkspaces {
 // Deterministic job-runner step loop skeleton
 // ---------------------------------------------------------------------------
 
+/// Check totals for job/review status snapshots.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct CheckCounts {
+    pub total: usize,
+    pub passed: usize,
+    pub failed: usize,
+    pub not_run: usize,
+}
+
+/// Outcome of running a job's configured candidate checks once in the verifying stage.
+#[derive(Clone, Debug)]
+pub struct CheckRunOutcome {
+    pub passed: bool,
+    /// Compact summary persisted in `JobState.verification_summary` (no captured stream text).
+    pub summary: Value,
+    /// Full summary stored as the immutable `verification` artifact (includes stream text).
+    pub full_summary: Value,
+    pub artifact: ArtifactRef,
+    pub counts: CheckCounts,
+    pub journal_id: String,
+}
+
+/// Execute configured checks against `cwd` through the native verification core.
+///
+/// Every check runs through `verification::run_check`; when `repeats > 1` it runs through
+/// `verification::run_repeated` and must be exit- and output-stable to pass. The full result is
+/// saved as a SHA-256 `verification` artifact on `store`'s `JobStore`, and a `run_checks`
+/// operation referencing it is appended to the job journal. No shell is spawned by this layer.
+pub fn run_candidate_checks(
+    store: &JobStore,
+    checks: &[CheckDefinition],
+    repeats: u32,
+    cwd: &Path,
+    context: Value,
+) -> Result<CheckRunOutcome> {
+    ensure!(!checks.is_empty(), "no checks are configured for this job");
+    ensure!(
+        (1..=MAX_CHECK_REPEATS).contains(&repeats),
+        "check repeats must be between 1 and {MAX_CHECK_REPEATS}"
+    );
+    ensure!(
+        cwd.is_dir(),
+        "check working directory does not exist: {}",
+        cwd.display()
+    );
+    let mut full_entries = Vec::with_capacity(checks.len());
+    let mut compact_entries = Vec::with_capacity(checks.len());
+    let mut names = Vec::with_capacity(checks.len());
+    let mut passed_count = 0usize;
+    for check in checks {
+        names.push(check.name.clone());
+        let options = RunOptions::new(cwd).with_compare(check.compare);
+        let (passed, entry) = if repeats == 1 {
+            let result = verification::run_check(check, &options);
+            let passed = result.status.passed();
+            let mut entry = result.to_json(&check.name);
+            if let Some(object) = entry.as_object_mut() {
+                object.insert("passed".to_owned(), serde_json::json!(passed));
+                object.insert("compare".to_owned(), serde_json::json!(check.compare.as_str()));
+                object.insert("repeat_runs".to_owned(), serde_json::json!(1));
+                object.insert("argv".to_owned(), serde_json::json!(&check.argv));
+                object.insert("timeout".to_owned(), serde_json::json!(check.timeout));
+                object.insert("role".to_owned(), serde_json::json!(check.role.as_str()));
+            }
+            (passed, entry)
+        } else {
+            let stability = verification::run_repeated(check, &options, repeats as usize)
+                .map_err(|error| anyhow::anyhow!("check {}: {}", check.name, error))?;
+            let passed =
+                stability.first.status.passed() && stability.exit_stable && stability.output_stable;
+            let mut entry = stability.first.to_json(&check.name);
+            if let Some(object) = entry.as_object_mut() {
+                object.insert("passed".to_owned(), serde_json::json!(passed));
+                object.insert("compare".to_owned(), serde_json::json!(check.compare.as_str()));
+                object.insert("repeat_runs".to_owned(), serde_json::json!(repeats));
+                object.insert("argv".to_owned(), serde_json::json!(&check.argv));
+                object.insert("timeout".to_owned(), serde_json::json!(check.timeout));
+                object.insert("role".to_owned(), serde_json::json!(check.role.as_str()));
+                object.insert("exit_stable".to_owned(), serde_json::json!(stability.exit_stable));
+                object.insert("output_stable".to_owned(), serde_json::json!(stability.output_stable));
+                object.insert("stability".to_owned(), stability.to_json());
+            }
+            (passed, entry)
+        };
+        if passed {
+            passed_count += 1;
+        }
+        let mut compact = entry.clone();
+        if let Some(object) = compact.as_object_mut() {
+            object.remove("stdout");
+            object.remove("stderr");
+        }
+        full_entries.push(entry);
+        compact_entries.push(compact);
+    }
+    let total = checks.len();
+    let failed_count = total - passed_count;
+    let passed = failed_count == 0;
+    let counts = CheckCounts {
+        total,
+        passed: passed_count,
+        failed: failed_count,
+        not_run: 0,
+    };
+    let make_summary = |entries: Vec<Value>| -> Value {
+        serde_json::json!({
+            "schema_version": 1,
+            "kind": "candidate_checks",
+            "passed": passed,
+            "total": total,
+            "passed_count": passed_count,
+            "failed_count": failed_count,
+            "repeats": repeats,
+            "checks": entries,
+            "context": &context,
+        })
+    };
+    let full_summary = make_summary(full_entries);
+    let artifact = store.put_artifact("verification", &full_summary)?;
+    let mut summary = make_summary(compact_entries);
+    summary["artifact"] = serde_json::json!(&artifact);
+    let mut operation = OperationRecord::new(
+        "run_checks",
+        "live_runtime",
+        serde_json::json!({
+            "job_id": context.get("job_id"),
+            "candidate": context.get("candidate"),
+            "checks": &names,
+            "repeats": repeats,
+        }),
+    );
+    operation.status = if passed {
+        OperationStatus::Ok
+    } else {
+        OperationStatus::Blocked
+    };
+    operation.artifacts.push(artifact.clone());
+    operation.result = Some(serde_json::json!({
+        "passed": passed,
+        "total": total,
+        "passed_count": passed_count,
+        "failed_count": failed_count,
+        "repeats": repeats,
+        "checks": &names,
+    }));
+    let appended = store.journal().append_operation(operation)?;
+    Ok(CheckRunOutcome {
+        passed,
+        summary,
+        full_summary,
+        artifact,
+        counts,
+        journal_id: appended.id,
+    })
+}
+
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum StepAction {
@@ -1109,6 +1295,7 @@ pub enum StepAction {
     FinishFreeze,
     AwaitCandidate,
     BeginVerify,
+    RunChecks,
     AwaitVerification,
     FinishVerify,
     FinishDeliver,
@@ -1185,6 +1372,27 @@ impl JobRunner {
         Ok(())
     }
 
+    /// Attach or replace the job's configured checks and repeat count while the job is active.
+    pub fn set_checks(&mut self, checks: Vec<CheckDefinition>, repeats: Option<u32>) -> Result<()> {
+        self.ensure_not_terminal("set checks")?;
+        let repeats = repeats.unwrap_or(self.config.check_repeats);
+        ensure!(
+            (1..=MAX_CHECK_REPEATS).contains(&repeats),
+            "check repeats must be between 1 and {MAX_CHECK_REPEATS}"
+        );
+        if !checks.is_empty() {
+            verification::validate_checks(&checks)
+                .map_err(|error| anyhow::anyhow!("invalid checks: {error}"))?;
+        }
+        let mut config = self.config.clone();
+        config.checks = checks;
+        config.check_repeats = repeats;
+        config.validate()?;
+        self.store.write_config(&config)?;
+        self.config = config;
+        Ok(())
+    }
+
     pub fn record_candidate(&mut self, candidate_id: &str, commit: &str) -> Result<()> {
         self.ensure_not_terminal("record a candidate")?;
         ensure!(!candidate_id.trim().is_empty(), "candidate id must not be empty");
@@ -1253,7 +1461,69 @@ impl JobRunner {
                     }
                 }
                 JobPhase::Verifying => {
-                    if !self.state.verification_passed {
+                    if self.state.verification_summary.is_none() && !self.config.checks.is_empty() {
+                        let cwd = self.workspaces()?.candidate_worktree();
+                        let context = serde_json::json!({
+                            "job_id": self.config.job_id,
+                            "candidate": self.state.candidate,
+                            "source": "job_runner",
+                        });
+                        let outcome = run_candidate_checks(
+                            &self.store,
+                            &self.config.checks,
+                            self.config.check_repeats,
+                            &cwd,
+                            context,
+                        )?;
+                        self.state.verification_passed = outcome.passed;
+                        self.state.verification_summary = Some(outcome.summary);
+                        self.state.extra.insert(
+                            "verification_artifact".to_owned(),
+                            serde_json::to_value(&outcome.artifact)?,
+                        );
+                        self.state.extra.insert(
+                            "check_counts".to_owned(),
+                            serde_json::to_value(&outcome.counts)?,
+                        );
+                        if outcome.passed {
+                            (
+                                StepAction::RunChecks,
+                                true,
+                                format!(
+                                    "candidate checks passed ({}/{}); ready to finish verification",
+                                    outcome.counts.passed, outcome.counts.total
+                                ),
+                            )
+                        } else {
+                            self.state.phase = JobPhase::Failed;
+                            let failed_names: Vec<&str> = outcome
+                                .full_summary["checks"]
+                                .as_array()
+                                .map(|rows| {
+                                    rows.iter()
+                                        .filter(|row| row["passed"] == false)
+                                        .filter_map(|row| row["name"].as_str())
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            let message = format!(
+                                "candidate checks failed ({}/{}): {}",
+                                outcome.counts.failed,
+                                outcome.counts.total,
+                                if failed_names.is_empty() {
+                                    "check failed".to_owned()
+                                } else {
+                                    failed_names.join(", ")
+                                }
+                            );
+                            self.state.last_error = Some(message.clone());
+                            (
+                                StepAction::RunChecks,
+                                true,
+                                format!("{message}; job failed"),
+                            )
+                        }
+                    } else if !self.state.verification_passed {
                         (
                             StepAction::AwaitVerification,
                             false,

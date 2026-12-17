@@ -31,17 +31,24 @@
 //!   per-run temporary directory (`prepare_dependencies`) before execution; they are not bind
 //!   mounted into the working tree (no sandbox layer yet). An invalid/missing source refuses
 //!   execution with `execution_failed`.
-//! - `runtime`: a preflight guard validates that `argv[0]` names a Python interpreter, scans
-//!   the declared `allowed_roots` (bounded) for native extension artifacts under
-//!   `forbid_native_modules` and refuses execution when one is found, and records whether the
-//!   declared modules were seen. There is no in-process import interception/sitecustomize hook.
-//! - `assets` / `caches`: validated and preserved only; not enforced by this layer.
-//! - `scenario`: validated shape only; the compiled/scenario runner is not ported.
+//! - `runtime`: a preflight guard validates that `argv[0]` names a Python interpreter (and
+//!   that a path-like interpreter exists as a file), scans the declared `allowed_roots`
+//!   (lexically normalized, deduplicated, nested roots skipped, bounded to 20,000 files/depth 24,
+//!   symlinks never followed) for native extension artifacts under `forbid_native_modules`,
+//!   refuses execution when one is found, and records whether the declared modules were seen.
+//!   There is no in-process import interception/sitecustomize hook.
+//! - `assets` / `caches`: declared directories are validated before execution (must exist, be
+//!   real directories and not symbolic links; invalid paths refuse with `execution_failed`);
+//!   valid paths are recorded in `enforcement_notices` and not mounted into the working tree.
+//! - `scenario`: shape is validated; a scenario check runs its command directly with output
+//!   comparison and records an enforcement notice. `compare_scenario_document` exposes the
+//!   native `runners::compare_scenarios` JSON scenario comparison helper, but run_check does
+//!   not replace a scenario check's command with the JSON scenario runner.
 //!
 //! Still to wire in later layers: manifest capability-id membership, filesystem validation
-//! of `test_nodes` paths and inputs, JUnit/scenario/compiled runners, real runtime provenance
-//! auditing (import interception), OS confinement/sandboxing, and process-group/descendant
-//! tree termination.
+//! of `test_nodes` paths and inputs, JUnit/scenario/compiled runners inside run_check, real
+//! runtime provenance auditing (import interception), OS confinement/sandboxing, and
+//! process-group/descendant tree termination.
 
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value, json};
@@ -50,7 +57,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io::{self, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -2373,11 +2380,84 @@ impl RuntimeScanState<'_> {
     }
 }
 
-/// Preflight runtime provenance guard: check that the check's command is a Python interpreter,
-/// then scan each declared allowed root (bounded to 20,000 files and depth 24) for native
-/// extension artifacts matching `forbid_native_modules` and record whether declared modules
-/// appear as Python sources. This is a preflight filesystem check; it does not hook Python's
-/// import machinery at runtime.
+fn interpreter_has_path_component(program: &str) -> bool {
+    program.contains('/') || program.contains('\\') || Path::new(program).is_absolute()
+}
+
+fn validate_interpreter_path(program: &str, cwd: &Path) -> Result<(), CheckError> {
+    if !interpreter_has_path_component(program) {
+        return Ok(());
+    }
+    let candidate = if Path::new(program).is_absolute() {
+        PathBuf::from(program)
+    } else {
+        cwd.join(program)
+    };
+    match std::fs::metadata(&candidate) {
+        Ok(meta) if meta.is_file() => Ok(()),
+        Ok(_) => Err(CheckError::new(format!(
+            "runtime guard Python interpreter is not a file: {program:?}"
+        ))),
+        Err(_) => Err(CheckError::new(format!(
+            "runtime guard Python interpreter does not exist: {program:?}"
+        ))),
+    }
+}
+
+fn normalize_lexical_path(path: &Path) -> PathBuf {
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !normalized.pop() {
+                    normalized.push("..");
+                }
+            }
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+    if normalized.as_os_str().is_empty() {
+        PathBuf::from(".")
+    } else {
+        normalized
+    }
+}
+
+/// Validate declared `assets` or `caches` directories for a check: each path must exist, be a
+/// real directory and not be a symbolic link. No environment variable is read.
+pub fn validate_declared_directories(paths: &[String], label: &str) -> Result<(), CheckError> {
+    for path in paths {
+        if path.is_empty() || path.contains('\0') {
+            return Err(CheckError::new(format!(
+                "{label} directory path is invalid: {path:?}"
+            )));
+        }
+        let meta = std::fs::symlink_metadata(path).map_err(|_| {
+            CheckError::new(format!(
+                "{label} directory does not exist or is not accessible: {path}"
+            ))
+        })?;
+        if meta.file_type().is_symlink() {
+            return Err(CheckError::new(format!(
+                "{label} directory must not be a symbolic link: {path}"
+            )));
+        }
+        if !meta.is_dir() {
+            return Err(CheckError::new(format!(
+                "{label} directory does not exist or is not a directory: {path}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Preflight runtime provenance guard: check that the check's command is a Python interpreter
+/// (and that a path-like interpreter exists as a file), then scan each declared allowed root
+/// (normalized, deduplicated, bounded to 20,000 files and depth 24, symlinks skipped) for
+/// native extension artifacts matching `forbid_native_modules` and record whether declared
+/// modules appear as Python sources. This is a preflight filesystem check; it does not hook
+/// Python's import machinery at runtime.
 pub fn audit_runtime_guard(
     check: &CheckDefinition,
     runtime: &RuntimeGuard,
@@ -2390,6 +2470,7 @@ pub fn audit_runtime_guard(
             "runtime guard requires a Python interpreter command, found {interpreter:?}"
         )));
     }
+    validate_interpreter_path(&interpreter, cwd)?;
     let mut state = RuntimeScanState {
         modules: &runtime.modules,
         modules_present: runtime
@@ -2403,24 +2484,59 @@ pub fn audit_runtime_guard(
         limited: false,
         notices: Vec::new(),
     };
-    let mut roots = Vec::with_capacity(runtime.allowed_roots.len());
+    let mut pending_roots: Vec<(PathBuf, PathBuf, String)> = Vec::new();
+    let mut seen_roots: BTreeSet<PathBuf> = BTreeSet::new();
     for root in &runtime.allowed_roots {
-        let candidate = if Path::new(root).is_absolute() {
+        let joined = if Path::new(root).is_absolute() {
             PathBuf::from(root)
         } else {
             cwd.join(root)
         };
+        let candidate = normalize_lexical_path(&joined);
         match std::fs::symlink_metadata(&candidate) {
             Ok(meta) if meta.file_type().is_symlink() => {
                 return Err(CheckError::new(format!(
                     "runtime allowed_root must not be a symbolic link: {root}"
                 )));
             }
-            Ok(meta) if meta.is_dir() => roots.push(candidate),
+            Ok(meta) if meta.is_dir() => {
+                let identity =
+                    std::fs::canonicalize(&candidate).unwrap_or_else(|_| candidate.clone());
+                if !seen_roots.insert(identity.clone()) {
+                    state.notices.push(format!(
+                        "runtime allowed_root listed more than once: {root}"
+                    ));
+                    continue;
+                }
+                pending_roots.push((candidate, identity, root.clone()));
+            }
             _ => state.notices.push(format!(
                 "runtime allowed_root is missing or not a directory: {root}"
             )),
         }
+    }
+    // Scan shallow roots first so a nested root is not counted twice regardless of input order.
+    pending_roots.sort_by(|left, right| {
+        left.1
+            .components()
+            .count()
+            .cmp(&right.1.components().count())
+            .then_with(|| left.1.cmp(&right.1))
+    });
+    let mut roots: Vec<PathBuf> = Vec::with_capacity(pending_roots.len());
+    let mut kept_identities: Vec<PathBuf> = Vec::with_capacity(pending_roots.len());
+    for (candidate, identity, original) in pending_roots {
+        let covered_by_existing = kept_identities.iter().any(|existing| {
+            identity.starts_with(existing) || candidate.starts_with(existing)
+        });
+        if covered_by_existing {
+            state.notices.push(format!(
+                "runtime allowed_root is already covered by another root: {original}"
+            ));
+            continue;
+        }
+        kept_identities.push(identity);
+        roots.push(candidate);
     }
     for root in &roots {
         state.walk(root, "", 0)?;
@@ -2464,10 +2580,11 @@ pub fn audit_runtime_guard(
 ///
 /// Preflight enforcement (see module docs): `network: false` and insufficient `gpus` refuse
 /// execution (`execution_failed`) before spawning; the default `bwrap` sandbox runs directly
-/// with an `enforcement_notices` entry or refuses under `strict_sandbox`; `dependencies` are
-/// validated and copied to a private per-run staging directory; `runtime` runs the Python
-/// interpreter/forbidden-native preflight scan. `assets`, `caches`, and `scenario` remain
-/// validated-only.
+/// with an `enforcement_notices` entry or refuses under `strict_sandbox`; `assets` and
+/// `caches` directories are validated (missing/non-directory/symlink refuses) and valid paths
+/// are recorded as notices without mounting; `scenario` records a direct-run notice;
+/// `dependencies` are validated and copied to a private per-run staging directory; `runtime`
+/// runs the Python interpreter-existence/forbidden-native preflight scan.
 pub fn run_check(check: &CheckDefinition, options: &RunOptions) -> RunResult {
     if check.network == Some(false) {
         return refusal_result(
@@ -2510,6 +2627,30 @@ pub fn run_check(check: &CheckDefinition, options: &RunOptions) -> RunResult {
         } else {
             "sandbox: bwrap was requested but bwrap is unavailable on this host; ran directly without OS confinement".to_string()
         });
+    }
+    if let Some(assets) = &check.assets {
+        match validate_declared_directories(assets, "assets") {
+            Ok(()) => notices.push(format!(
+                "assets: validated {} declared directory path(s); not mounted into the working tree",
+                assets.len()
+            )),
+            Err(error) => return refusal_result(format!("assets: {}", error.message())),
+        }
+    }
+    if let Some(caches) = &check.caches {
+        match validate_declared_directories(caches, "caches") {
+            Ok(()) => notices.push(format!(
+                "caches: validated {} declared directory path(s); not mounted into the working tree",
+                caches.len()
+            )),
+            Err(error) => return refusal_result(format!("caches: {}", error.message())),
+        }
+    }
+    if check.scenario {
+        notices.push(
+            "scenario: scenario metadata is validated but no separate scenario harness is applied; the command runs directly with output comparison"
+                .to_string(),
+        );
     }
     let _lending = match &check.dependencies {
         Some(entries) => match prepare_dependencies(entries) {
@@ -2565,6 +2706,19 @@ pub fn run_check(check: &CheckDefinition, options: &RunOptions) -> RunResult {
     let mut result = run_command(&check.argv, &resolved);
     result.enforcement_notices.extend(notices);
     result
+}
+
+/// Compare a recorded JSON scenario document through the native `crate::runners` scenario
+/// runner (`load_scenarios_file` + `compare_scenarios`), returning its report or a validation/
+/// execution error. This helper does not alter `run_check`'s direct command execution.
+pub fn compare_scenario_document(
+    baseline_path: &Path,
+    base_dir: &Path,
+) -> Result<crate::runners::ScenarioReport, CheckError> {
+    let document = crate::runners::load_scenarios_file(baseline_path)
+        .map_err(|error| CheckError::new(format!("{error:#}")))?;
+    crate::runners::compare_scenarios(&document, base_dir)
+        .map_err(|error| CheckError::new(format!("{error:#}")))
 }
 
 /// One repeated run's record, mirroring `verification._repeat_record`.
@@ -4208,6 +4362,280 @@ mod tests {
         let stdout = result.stdout.text();
         assert!(!stdout.contains("leaked-side"), "{stdout:?}");
         assert!(!stdout.contains("leaked-runtime"), "{stdout:?}");
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn runtime_guard_validates_interpreter_path_and_normalizes_roots() {
+        let directory = temp_dir("runtime-paths");
+        std::fs::create_dir_all(directory.join("pkg")).expect("create pkg");
+        std::fs::create_dir_all(directory.join("bin")).expect("create bin");
+        std::fs::write(directory.join("pkg").join("__init__.py"), "").expect("write init");
+        std::fs::write(directory.join("pkg").join("mod.py"), "x = 1\n").expect("write mod");
+        let interpreter = directory.join("bin").join("python");
+        std::fs::write(&interpreter, b"not a real interpreter").expect("write fake python");
+        let interpreter_text = interpreter.to_string_lossy().into_owned();
+        let runtime_json = json!({"python": true, "modules": ["pkg"], "allowed_roots": ["."]});
+        let check = parse_one(json!({
+            "name": "guarded-path",
+            "argv": [interpreter_text, "tests/test_a.py"],
+            "runtime": runtime_json,
+            "timeout": 10
+        }));
+        let report = audit_runtime_guard(
+            &check,
+            check.runtime.as_ref().expect("runtime"),
+            &directory,
+        )
+        .expect("audit runtime path");
+        assert_eq!(report.interpreter, interpreter_text);
+        assert_eq!(report.modules_present.get("pkg"), Some(&true));
+        // pkg/__init__.py, pkg/mod.py and bin/python = 3 files scanned once.
+        assert_eq!(report.files_scanned, 3);
+
+        let directory_abs = directory.to_string_lossy().into_owned();
+        let duplicate = parse_one(json!({
+            "name": "duplicate-roots",
+            "argv": [interpreter_text, "tests/test_a.py"],
+            "runtime": {
+                "python": true,
+                "modules": ["pkg"],
+                "allowed_roots": [".", directory_abs, "pkg"]
+            },
+            "timeout": 10
+        }));
+        let duplicate_report = audit_runtime_guard(
+            &duplicate,
+            duplicate.runtime.as_ref().expect("runtime"),
+            &directory,
+        )
+        .expect("audit duplicate roots");
+        assert_eq!(duplicate_report.files_scanned, 3, "duplicate/nested roots scan once");
+        assert!(duplicate_report
+            .notices
+            .iter()
+            .any(|notice| notice.contains("listed more than once")));
+        assert!(duplicate_report
+            .notices
+            .iter()
+            .any(|notice| notice.contains("already covered by another root")));
+
+        let missing_interpreter = directory.join("missing").join("python");
+        let missing = parse_one(json!({
+            "name": "missing-python",
+            "argv": [missing_interpreter.to_string_lossy(), "tests/test_a.py"],
+            "runtime": {"python": true, "modules": ["pkg"], "allowed_roots": ["."]},
+            "timeout": 10
+        }));
+        let missing_error = audit_runtime_guard(
+            &missing,
+            missing.runtime.as_ref().expect("runtime"),
+            &directory,
+        )
+        .expect_err("missing interpreter path refused");
+        assert!(missing_error.message().contains("does not exist"), "{}", missing_error.message());
+        assert!(missing_error.message().contains("Python interpreter"), "{}", missing_error.message());
+
+        let directory_interpreter = directory.join("dir-python").join("python");
+        std::fs::create_dir_all(&directory_interpreter).expect("create dir interpreter");
+        let not_a_file = parse_one(json!({
+            "name": "directory-python",
+            "argv": [directory_interpreter.to_string_lossy(), "tests/test_a.py"],
+            "runtime": {"python": true, "modules": ["pkg"], "allowed_roots": ["."]},
+            "timeout": 10
+        }));
+        let not_a_file_error = audit_runtime_guard(
+            &not_a_file,
+            not_a_file.runtime.as_ref().expect("runtime"),
+            &directory,
+        )
+        .expect_err("directory interpreter refused");
+        assert!(not_a_file_error.message().contains("is not a file"), "{}", not_a_file_error.message());
+
+        // A symlinked entry inside an allowed root is skipped (never followed) when the OS permits
+        // creating the link; a forbidden native module behind it is therefore not discovered or run.
+        let outside = temp_dir("runtime-symlink-target");
+        std::fs::create_dir_all(outside.join("pkg")).expect("create outside pkg");
+        std::fs::write(outside.join("pkg").join("__init__.py"), "").expect("outside init");
+        std::fs::write(outside.join("pkg").join("_evil.pyd"), b"native").expect("outside native");
+        let linked_root = directory.join("linked-root");
+        std::fs::create_dir_all(&linked_root).expect("create linked root");
+        let link_path = linked_root.join("pkg");
+        #[cfg(windows)]
+        let linked = std::os::windows::fs::symlink_dir(outside.join("pkg"), &link_path).is_ok();
+        #[cfg(not(windows))]
+        let linked = std::os::unix::fs::symlink(outside.join("pkg"), &link_path).is_ok();
+        if linked {
+            let symlink_check = parse_one(json!({
+                "name": "symlink-root",
+                "argv": [interpreter_text, "tests/test_a.py"],
+                "runtime": {
+                    "python": true,
+                    "modules": ["pkg"],
+                    "forbid_native_modules": ["pkg._evil"],
+                    "allowed_roots": [linked_root.to_string_lossy()]
+                },
+                "timeout": 10
+            }));
+            let symlink_report = audit_runtime_guard(
+                &symlink_check,
+                symlink_check.runtime.as_ref().expect("runtime"),
+                &directory,
+            )
+            .expect("audit symlinked root");
+            assert_eq!(symlink_report.files_scanned, 0);
+            assert!(symlink_report.forbidden_found.is_empty());
+            assert_eq!(symlink_report.modules_present.get("pkg"), Some(&false));
+            assert!(symlink_report
+                .notices
+                .iter()
+                .any(|notice| notice.contains("skipped symbolic link: pkg")));
+        }
+        let _ = std::fs::remove_dir_all(&outside);
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn run_check_validates_assets_and_caches_directories() {
+        let directory = temp_dir("check-directories");
+        let assets = directory.join("assets");
+        let caches = directory.join("caches");
+        std::fs::create_dir_all(&assets).expect("create assets");
+        std::fs::create_dir_all(&caches).expect("create caches");
+        let file = directory.join("not-a-dir.txt");
+        std::fs::write(&file, "x").expect("write file");
+        let missing = directory.join("missing-assets");
+        let valid = parse_one(json!({
+            "name": "with-directories",
+            "argv": shell_argv("exit 0"),
+            "sandbox": "none",
+            "timeout": 10,
+            "assets": [assets.to_string_lossy()],
+            "caches": [caches.to_string_lossy()]
+        }));
+        let result = run_check(&valid, &RunOptions::new(&directory));
+        assert_eq!(result.status, RunStatus::Passed, "{:?}", result.error);
+        assert!(result
+            .enforcement_notices
+            .iter()
+            .any(|notice| notice.contains("assets: validated 1 declared directory path(s); not mounted")));
+        assert!(result
+            .enforcement_notices
+            .iter()
+            .any(|notice| notice.contains("caches: validated 1 declared directory path(s); not mounted")));
+
+        let missing_asset = parse_one(json!({
+            "name": "missing-asset",
+            "argv": shell_argv("exit 0"),
+            "sandbox": "none",
+            "timeout": 10,
+            "assets": [missing.to_string_lossy()]
+        }));
+        let refused = run_check(&missing_asset, &RunOptions::new(&directory));
+        assert_eq!(refused.status, RunStatus::ExecutionFailed);
+        let error = refused.error.as_deref().expect("asset refusal");
+        assert!(error.starts_with("assets:"), "{error}");
+        assert!(error.contains("does not exist"), "{error}");
+
+        let file_cache = parse_one(json!({
+            "name": "file-cache",
+            "argv": shell_argv("exit 0"),
+            "sandbox": "none",
+            "timeout": 10,
+            "caches": [file.to_string_lossy()]
+        }));
+        let refused_cache = run_check(&file_cache, &RunOptions::new(&directory));
+        assert_eq!(refused_cache.status, RunStatus::ExecutionFailed);
+        let cache_error = refused_cache.error.as_deref().expect("cache refusal");
+        assert!(cache_error.starts_with("caches:"), "{cache_error}");
+        assert!(cache_error.contains("not a directory"), "{cache_error}");
+
+        // Parsing still accepts any normalized absolute directory path without touching disk.
+        let parsed = parse_one(json!({
+            "name": "unchecked-at-parse",
+            "argv": ["true"],
+            "assets": [missing.to_string_lossy()]
+        }));
+        assert_eq!(parsed.assets.as_ref().map(Vec::len), Some(1));
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn scenario_check_records_notice_and_scenario_document_helper_compares() {
+        let directory = temp_dir("scenario-check");
+        let argv = if cfg!(windows) {
+            vec![
+                "cmd".to_string(),
+                "/C".to_string(),
+                "echo ok & rem fake.py".to_string(),
+            ]
+        } else {
+            vec![
+                "sh".to_string(),
+                "-c".to_string(),
+                "echo ok # fake.py".to_string(),
+            ]
+        };
+        let check = parse_one(json!({
+            "name": "scenario-check",
+            "argv": argv,
+            "compare": "output",
+            "scenario": true,
+            "sandbox": "none",
+            "timeout": 10
+        }));
+        let result = run_check(&check, &RunOptions::new(&directory));
+        assert_eq!(result.status, RunStatus::Passed, "{:?}", result.error);
+        assert!(result
+            .enforcement_notices
+            .iter()
+            .any(|notice| notice.contains("scenario:") && notice.contains("command runs directly")));
+
+        let case_argv = if cfg!(windows) {
+            json!(["cmd", "/C", "exit 0"])
+        } else {
+            json!(["sh", "-c", "exit 0"])
+        };
+        let scenario_path = directory.join("scenario.json");
+        let document = json!({
+            "schema_version": 1,
+            "name": "demo",
+            "cases": [{
+                "name": "ok",
+                "argv": case_argv.clone(),
+                "expected": {"status": "passed", "exit_code": 0}
+            }]
+        });
+        std::fs::write(
+            &scenario_path,
+            serde_json::to_vec(&document).expect("scenario json"),
+        )
+        .expect("write scenario");
+        let report = compare_scenario_document(&scenario_path, &directory)
+            .expect("compare scenario document");
+        assert_eq!(report.operation, "scenario_compare");
+        assert_eq!(report.status, "passed");
+        assert!(report.passed);
+        assert_eq!(report.total, 1);
+        assert_eq!(report.passed_cases, 1);
+
+        let missing_expected_path = directory.join("scenario-missing.json");
+        let missing_document = json!({
+            "schema_version": 1,
+            "cases": [{"name": "ok", "argv": case_argv}]
+        });
+        std::fs::write(
+            &missing_expected_path,
+            serde_json::to_vec(&missing_document).expect("scenario json"),
+        )
+        .expect("write scenario");
+        let error = compare_scenario_document(&missing_expected_path, &directory)
+            .expect_err("missing expected block refused");
+        assert!(
+            error.message().contains("no recorded expected output"),
+            "{}",
+            error.message()
+        );
         let _ = std::fs::remove_dir_all(&directory);
     }
 }

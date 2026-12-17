@@ -11,21 +11,28 @@
 //!   Python MCP server's registration order (`MCP_TOOL_ORDER`).
 //! - `serve_stdio()`: serves the production registry over the process's real stdin/stdout
 //!   until EOF, reserving stdout for newline-delimited JSON-RPC responses.
-//! - Production `tools/call` dispatch: native handlers are wired for 15 catalog tools.
+//! - Production `tools/call` dispatch: native handlers are wired for 22 catalog tools.
 //!   CLI-backed through the current native executable's own Rust subcommands (explicit argv,
 //!   no shell, bounded timeout/output capture, temporary inline JSON inputs cleaned on drop):
 //!   `inspect_repository`, `discover_capabilities`, `plan_capabilities`, `audit_check_scope`,
 //!   `capture_baseline`, and `verify_repository`. In-process native handlers:
 //!   `operation_identity`, `propose_test_environment`, `query_agent_knowledge`,
 //!   `capability_preview_status`, `stop_capability_preview`, `execution_review_status`,
-//!   `task_doctor`, `job_state`, and `job_operation` (`step` action via the deterministic
-//!   `job_runtime` runner; other actions return explicit unsupported errors naming the
-//!   unported controller/agent-runner subsystem). Arguments are checked against the catalog
-//!   schema first; an unknown parameter is refused with the original
-//!   `name: unknown parameter ... (parameters: ...)` tool error. The other 36 known catalog
-//!   tools return a normal MCP tool-error result (`isError: true`, no JSON-RPC error) naming
-//!   the unported native subsystem, so calls fail fast instead of hanging or faking success.
-//!   Unknown tool names are rejected with JSON-RPC `-32602` before dispatch.
+//!   `task_doctor`, `job_state`, and `job_operation` (`step` via the deterministic
+//!   `job_runtime` runner, plus native read/debug actions `state`, `status`, `journal` and
+//!   `artifact`; the remaining actions return explicit unsupported errors naming the
+//!   unported controller/agent-runner subsystem). Native job-store control handlers:
+//!   `execution_job_status`, `hold_execution_job`, `cancel_execution_job`,
+//!   `cleanup_execution_job` and `resume_execution_job` (persisted native `job_runtime`
+//!   state/journal updates with bounded, symlink-safe paths and checkpoint validation).
+//!   Native static/read-only handlers: `discover_performance_claims` (bounded static
+//!   working-tree scanner) and `run_dashboard_status` (stored run-state read only).
+//!   Arguments are checked against the catalog schema first; an unknown parameter is refused
+//!   with the original `name: unknown parameter ... (parameters: ...)` tool error. The other
+//!   29 known catalog tools return a normal MCP tool-error result (`isError: true`, no
+//!   JSON-RPC error) naming the unported native subsystem, so calls fail fast instead of
+//!   hanging or faking success. Unknown tool names are rejected with JSON-RPC `-32602` before
+//!   dispatch.
 //! - A registry-driven `ToolRegistry` trait with an in-memory `InMemoryRegistry` and two small
 //!   placeholder example tools (`echo`, `identity`) used by the protocol tests (`example_registry`).
 //!   Those placeholders are not part of the Nanolize operation catalog.
@@ -36,11 +43,11 @@
 //!   lines produce no response.
 //!
 //! Remaining wiring for the shipping binary:
-//! - Route the other 36 catalog tools' `tools/call` handlers to the native live review/job
+//! - Route the other 29 catalog tools' `tools/call` handlers to the native live review/job
 //!   controller, agent runner/designer, evidence store, environment preparation, codegraph,
-//!   report publishing, dashboard and process-supervisor implementations once ported. Until
-//!   then those calls return the explicit `isError: true` "not yet wired" result naming the
-//!   missing native subsystem.
+//!   report publishing, dashboard service and process-supervisor implementations once ported.
+//!   Until then those calls return the explicit `isError: true` "not yet wired" result naming
+//!   the missing native subsystem.
 //! - Optional protocol surface not advertised today: pagination cursors on `tools/list`,
 //!   initialization-state gating, and prompts/resources capabilities. The reference server
 //!   advertises tools only.
@@ -424,10 +431,36 @@ pub const MCP_TOOL_ORDER: [&str; 51] = [
     "job_operation",
 ];
 
+/// The 22 catalog operations with native `tools/call` handlers in this module.
+pub const WIRED_OPERATIONS: [&str; 22] = [
+    "inspect_repository",
+    "capture_baseline",
+    "verify_repository",
+    "discover_capabilities",
+    "plan_capabilities",
+    "query_agent_knowledge",
+    "audit_check_scope",
+    "capability_preview_status",
+    "stop_capability_preview",
+    "execution_review_status",
+    "propose_test_environment",
+    "run_dashboard_status",
+    "operation_identity",
+    "discover_performance_claims",
+    "task_doctor",
+    "execution_job_status",
+    "cancel_execution_job",
+    "resume_execution_job",
+    "cleanup_execution_job",
+    "hold_execution_job",
+    "job_state",
+    "job_operation",
+];
+
 /// Build the production registry with all 51 catalog operations.
 ///
 /// Each `ToolSpec` carries the catalog's description, `inputSchema`, `outputSchema`, and
-/// annotations. Handlers implement 15 native operations (see module docs); the other 36
+/// annotations. Handlers implement 22 native operations (see module docs); the other 29
 /// known tools return a structured MCP tool-error result (`isError: true`) naming the
 /// unported native subsystem.
 pub fn operation_registry() -> InMemoryRegistry {
@@ -586,6 +619,25 @@ fn argument_f64_default(
             .ok_or_else(|| ToolError::new(format!("ValueError: {name} must be a finite number"))),
         Some(_) => Err(ToolError::new(format!(
             "ValueError: {name} must be a finite number"
+        ))),
+    }
+}
+
+fn argument_nullable_f64(
+    arguments: &Map<String, Value>,
+    name: &str,
+) -> Result<Option<f64>, ToolError> {
+    match arguments.get(name) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(number)) => number
+            .as_f64()
+            .filter(|value| value.is_finite())
+            .map(Some)
+            .ok_or_else(|| {
+                ToolError::new(format!("ValueError: {name} must be a finite number or null"))
+            }),
+        Some(_) => Err(ToolError::new(format!(
+            "ValueError: {name} must be a finite number or null"
         ))),
     }
 }
@@ -944,24 +996,17 @@ fn unwired_reason(name: &str) -> &'static str {
         "start_execution_review" | "submit_execution_review" | "stop_execution_review" => {
             "live execution review service and agent runner subsystem is not ported"
         }
-        "execution_job_status"
-        | "cancel_execution_job"
-        | "resume_execution_job"
-        | "cleanup_execution_job"
-        | "hold_execution_job" => {
-            "live execution-review job service and resource supervisor subsystem is not ported"
-        }
-        "create_run_report" | "publish_report_site" | "report_publication_status" => {
+        "create_run_report" | "publish_report_site" => {
             "report site generation and GitHub Pages publishing subsystem is not ported"
+        }
+        "report_publication_status" => {
+            "GitHub Pages deployment refresh and anonymous verification subsystem is not ported"
         }
         "share_capability_preview" => {
             "cloudflared public preview worker subsystem is not ported"
         }
-        "start_run_dashboard"
-        | "record_run_progress"
-        | "run_dashboard_status"
-        | "stop_run_dashboard" => {
-            "run-dashboard HTTP service and run registry subsystem is not ported"
+        "start_run_dashboard" | "record_run_progress" | "stop_run_dashboard" => {
+            "run-dashboard HTTP service and run registry writer subsystem is not ported"
         }
         "prepare_test_environment" | "check_installation" => {
             "venv/pip/Node test environment preparation subsystem is not ported"
@@ -972,7 +1017,6 @@ fn unwired_reason(name: &str) -> &'static str {
         | "verify_verification_bundle" => {
             "evidence store and portable verification bundle subsystem is not ported"
         }
-        "discover_performance_claims" => "performance-claims static scanner is not ported",
         "export_agent_knowledge" | "build_agent_knowledge" => {
             "agent knowledge package builder/export subsystem is not ported"
         }
@@ -1066,6 +1110,13 @@ fn call_operation(
         "task_doctor" => call_task_doctor(arguments),
         "job_state" => call_job_state(arguments),
         "job_operation" => call_job_operation(arguments),
+        "execution_job_status" => call_execution_job_status(arguments),
+        "hold_execution_job" => call_hold_execution_job(arguments),
+        "cancel_execution_job" => call_cancel_execution_job(arguments),
+        "cleanup_execution_job" => call_cleanup_execution_job(arguments),
+        "resume_execution_job" => call_resume_execution_job(arguments),
+        "discover_performance_claims" => call_discover_performance_claims(arguments),
+        "run_dashboard_status" => call_run_dashboard_status(arguments),
         _ => Ok(ToolCallResult::error(format!(
             "tool `{name}` is listed in the native operation catalog but is not yet wired in this native Rust MCP server: {}; no action was performed",
             unwired_reason(name)
@@ -1422,7 +1473,83 @@ fn call_job_operation(
     let allow_execution = argument_bool_default(arguments, "allow_execution", false)?;
     let request_id = argument_nullable_string(arguments, "request_id")?;
     let background = argument_bool_default(arguments, "background", false)?;
+    let count_explicit = arguments.contains_key("count");
     match action {
+        "state" | "status" => {
+            if tool.is_some() || params.is_some() || output.is_some() || request_id.is_some() {
+                return Err(ToolError::new(format!(
+                    "ValueError: job_operation action {action} only takes job_dir, action, count, allow_execution and background"
+                )));
+            }
+            if background {
+                return Err(ToolError::new(
+                    "ValueError: job_operation background execution is not supported by the native runner",
+                ));
+            }
+            let value = crate::operations::job_operation_state(job_dir, action)
+                .map_err(ToolError::new)?;
+            Ok(ToolCallResult::structured(value))
+        }
+        "journal" => {
+            if tool.is_some() || params.is_some() || output.is_some() || request_id.is_some() {
+                return Err(ToolError::new(
+                    "ValueError: job_operation action journal only takes job_dir, action, count, allow_execution and background",
+                ));
+            }
+            if background {
+                return Err(ToolError::new(
+                    "ValueError: job_operation background execution is not supported by the native runner",
+                ));
+            }
+            let limit = if count_explicit {
+                Some(count as usize)
+            } else {
+                None
+            };
+            let value = crate::operations::job_operation_journal(job_dir, limit)
+                .map_err(ToolError::new)?;
+            Ok(ToolCallResult::structured(value))
+        }
+        "artifact" => {
+            if tool.is_some() || output.is_some() || request_id.is_some() {
+                return Err(ToolError::new(
+                    "ValueError: job_operation action artifact only takes job_dir, action, params {\"artifact\": \"<id>\"} and allow_execution",
+                ));
+            }
+            if background {
+                return Err(ToolError::new(
+                    "ValueError: job_operation background execution is not supported by the native runner",
+                ));
+            }
+            let artifact_id = match params.and_then(Value::as_object) {
+                Some(object) => {
+                    if object.keys().any(|key| key != "artifact") {
+                        return Err(ToolError::new(
+                            "ValueError: job_operation action artifact params must contain only \"artifact\"",
+                        ));
+                    }
+                    match object.get("artifact") {
+                        Some(Value::String(id)) if !id.trim().is_empty() => id.clone(),
+                        _ => {
+                            return Err(ToolError::new(
+                                "ValueError: job_operation action artifact requires params {\"artifact\": \"<id>\"}",
+                            ));
+                        }
+                    }
+                }
+                None => {
+                    return Err(ToolError::new(
+                        "ValueError: job_operation action artifact requires params {\"artifact\": \"<id>\"}",
+                    ));
+                }
+            };
+            let mut value = crate::operations::job_state(job_dir, false, Some(&artifact_id))
+                .map_err(ToolError::new)?;
+            if let Some(object) = value.as_object_mut() {
+                object.insert("action".to_string(), json!("artifact"));
+            }
+            Ok(ToolCallResult::structured(value))
+        }
         "step" => {
             if !allow_execution {
                 return Err(ToolError::new(
@@ -1459,9 +1586,119 @@ fn call_job_operation(
             "job_operation action `authorize` is not yet wired in this native Rust MCP server: controller revision authorization subsystem is not ported; no action was performed",
         )),
         other => Err(ToolError::new(format!(
-            "ValueError: job_operation action must be one of fork, call, step, answer, diagnose, authorize; got {other:?}"
+            "ValueError: job_operation action must be one of fork, call, step, state, status, journal, artifact, answer, diagnose, authorize; got {other:?}"
         ))),
     }
+}
+
+fn call_execution_job_status(
+    arguments: &Map<String, Value>,
+) -> Result<ToolCallResult, ToolError> {
+    let state_root = argument_required_string(arguments, "state_root")?;
+    validate_path_text("state_root", state_root, false)?;
+    let review_id = argument_required_string(arguments, "review_id")?;
+    let job_id = argument_required_string(arguments, "job_id")?;
+    let value = crate::operations::execution_job_status(state_root, review_id, job_id)
+        .map_err(ToolError::new)?;
+    Ok(ToolCallResult::structured(value))
+}
+
+fn call_hold_execution_job(
+    arguments: &Map<String, Value>,
+) -> Result<ToolCallResult, ToolError> {
+    let state_root = argument_required_string(arguments, "state_root")?;
+    validate_path_text("state_root", state_root, false)?;
+    let review_id = argument_required_string(arguments, "review_id")?;
+    let job_id = argument_required_string(arguments, "job_id")?;
+    let value = crate::operations::hold_execution_job(state_root, review_id, job_id)
+        .map_err(ToolError::new)?;
+    Ok(ToolCallResult::structured(value))
+}
+
+fn call_cancel_execution_job(
+    arguments: &Map<String, Value>,
+) -> Result<ToolCallResult, ToolError> {
+    let state_root = argument_required_string(arguments, "state_root")?;
+    validate_path_text("state_root", state_root, false)?;
+    let review_id = argument_required_string(arguments, "review_id")?;
+    let job_id = argument_required_string(arguments, "job_id")?;
+    let allow_execution = argument_bool_default(arguments, "allow_execution", false)?;
+    if !allow_execution {
+        return Err(ToolError::new(
+            "ValueError: allow_execution=True is required to cancel an execution job",
+        ));
+    }
+    let value = crate::operations::cancel_execution_job(state_root, review_id, job_id)
+        .map_err(ToolError::new)?;
+    Ok(ToolCallResult::structured(value))
+}
+
+fn call_cleanup_execution_job(
+    arguments: &Map<String, Value>,
+) -> Result<ToolCallResult, ToolError> {
+    let state_root = argument_required_string(arguments, "state_root")?;
+    validate_path_text("state_root", state_root, false)?;
+    let review_id = argument_required_string(arguments, "review_id")?;
+    let job_id = argument_required_string(arguments, "job_id")?;
+    let allow_execution = argument_bool_default(arguments, "allow_execution", false)?;
+    if !allow_execution {
+        return Err(ToolError::new(
+            "ValueError: allow_execution=True is required to clean up an execution job",
+        ));
+    }
+    let value = crate::operations::cleanup_execution_job(state_root, review_id, job_id)
+        .map_err(ToolError::new)?;
+    Ok(ToolCallResult::structured(value))
+}
+
+fn call_resume_execution_job(
+    arguments: &Map<String, Value>,
+) -> Result<ToolCallResult, ToolError> {
+    let state_root = argument_required_string(arguments, "state_root")?;
+    validate_path_text("state_root", state_root, false)?;
+    let review_id = argument_required_string(arguments, "review_id")?;
+    let job_id = argument_required_string(arguments, "job_id")?;
+    let allow_execution = argument_bool_default(arguments, "allow_execution", false)?;
+    if !allow_execution {
+        return Err(ToolError::new(
+            "ValueError: allow_execution=True is required to resume an execution job",
+        ));
+    }
+    let options = crate::operations::JobResumeOptions {
+        extra_seconds: argument_nullable_f64(arguments, "extra_seconds")?,
+        extra_tokens: argument_nullable_i64(arguments, "extra_tokens")?,
+        deliver: argument_bool_default(arguments, "deliver", false)?,
+        checks_local: argument_bool_default(arguments, "checks_local", false)?,
+        exclude_unrunnable: argument_bool_default(arguments, "exclude_unrunnable", false)?,
+    };
+    let value = crate::operations::resume_execution_job(state_root, review_id, job_id, &options)
+        .map_err(ToolError::new)?;
+    Ok(ToolCallResult::structured(value))
+}
+
+fn call_discover_performance_claims(
+    arguments: &Map<String, Value>,
+) -> Result<ToolCallResult, ToolError> {
+    let path = argument_required_string(arguments, "path")?;
+    validate_path_text("path", path, true)?;
+    let output = argument_nullable_string(arguments, "output")?;
+    if let Some(output) = output {
+        validate_path_text("output", output, false)?;
+    }
+    let value = crate::operations::discover_performance_claims(path, output)
+        .map_err(ToolError::new)?;
+    Ok(ToolCallResult::structured(value))
+}
+
+fn call_run_dashboard_status(
+    arguments: &Map<String, Value>,
+) -> Result<ToolCallResult, ToolError> {
+    let state_root = argument_required_string(arguments, "state_root")?;
+    validate_path_text("state_root", state_root, false)?;
+    let run_id = argument_required_string(arguments, "run_id")?;
+    let value = crate::operations::run_dashboard_status(state_root, run_id)
+        .map_err(ToolError::new)?;
+    Ok(ToolCallResult::structured(value))
 }
 
 fn call_query_agent_knowledge(
@@ -3059,15 +3296,24 @@ docs = ["sphinx"]
         );
         assert!(response["result"].get("structuredContent").is_none());
 
-        let unwired = call_catalog_tool("discover_performance_claims", json!({"path": "."}));
+        let unwired = call_catalog_tool("try_runners", json!({}));
         assert!(unwired.get("error").is_none());
         assert_eq!(unwired["result"]["isError"], true);
         let unwired_text = unwired["result"]["content"][0]["text"]
             .as_str()
             .expect("error text");
-        assert!(unwired_text.contains("discover_performance_claims"));
+        assert!(unwired_text.contains("try_runners"));
         assert!(unwired_text.contains("not yet wired"));
         assert!(unwired["result"].get("structuredContent").is_none());
+
+        // Newly wired static scanner validates its required path instead of reporting unwired.
+        let wired = call_catalog_tool("discover_performance_claims", json!({}));
+        assert_eq!(wired["result"]["isError"], true);
+        let wired_text = wired["result"]["content"][0]["text"]
+            .as_str()
+            .expect("error text");
+        assert!(wired_text.contains("path is required"), "{wired_text}");
+        assert!(!wired_text.contains("not yet wired"), "{wired_text}");
     }
 
     #[test]
@@ -3406,6 +3652,701 @@ docs = ["sphinx"]
             .contains("FileNotFoundError"));
 
         let _ = std::fs::remove_dir_all(&doctor_dir);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn wired_operation_set_partitions_all_51_tools() {
+        use std::collections::BTreeSet;
+        assert_eq!(WIRED_OPERATIONS.len(), 22);
+        let wired: BTreeSet<&str> = WIRED_OPERATIONS.iter().copied().collect();
+        assert_eq!(wired.len(), WIRED_OPERATIONS.len(), "no duplicate wired names");
+        let all: BTreeSet<&str> = MCP_TOOL_ORDER.iter().copied().collect();
+        assert!(wired.is_subset(&all));
+        assert_eq!(all.len() - wired.len(), 29);
+        for name in MCP_TOOL_ORDER {
+            let response = call_catalog_tool(name, json!({}));
+            assert!(response.get("error").is_none(), "{name}: JSON-RPC error");
+            let result = &response["result"];
+            let text = result["content"][0]["text"].as_str().expect("text content");
+            if wired.contains(name) {
+                assert!(
+                    !text.contains("not yet wired"),
+                    "{name} is in WIRED_OPERATIONS but reported unwired: {text}"
+                );
+            } else {
+                assert_eq!(result["isError"], true, "{name}");
+                assert!(text.contains("not yet wired"), "{name}: {text}");
+                assert!(text.contains(name), "{name}: {text}");
+            }
+        }
+    }
+
+    #[test]
+    fn tools_call_execution_job_lifecycle_hold_resume_cancel_cleanup() {
+        use crate::job_runtime::{JobConfig, JobPhase, JobStore, JobWorkspaces, OperationRecord, OperationStatus, branch_for_job};
+
+        let root = mcp_temp_dir("exec-job-mcp");
+        let state_root = root.join("state");
+        let review_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let job_id = "job-1";
+        let job_dir = state_root.join("jobs").join(job_id);
+        let branch = branch_for_job(job_id).expect("branch");
+        let mut config = JobConfig::new(job_id, root.join("repo"), &job_dir, branch, "abc123");
+        config.extra.insert("review_id".to_string(), json!(review_id));
+        let store = JobStore::new(&job_dir);
+        store.init(&config).expect("init job");
+        let workspaces = JobWorkspaces::from_config(&config).expect("workspaces");
+        workspaces.create_directories().expect("create workspace dirs");
+        let saved_artifact = store
+            .put_artifact("verification", &json!({"ok": true}))
+            .expect("put artifact");
+        let mut record = OperationRecord::new("verification", "owner", json!({}));
+        record.status = OperationStatus::Ok;
+        record.artifacts.push(saved_artifact.clone());
+        record.result = Some(json!({"passed": true}));
+        store.journal().append_operation(record).expect("append operation");
+
+        let state_root_text = state_root.to_string_lossy().into_owned();
+        let job_dir_text = job_dir.to_string_lossy().into_owned();
+
+        let status = call_catalog_tool(
+            "execution_job_status",
+            json!({"state_root": state_root_text, "review_id": review_id, "job_id": job_id}),
+        );
+        let status_value = assert_structured_success(&status);
+        assert_eq!(status_value["operation"], "execution_job_status");
+        assert_eq!(status_value["job_id"], job_id);
+        assert_eq!(status_value["phase"], "queued");
+        assert_eq!(status_value["terminal"], false);
+        assert_eq!(status_value["verification"]["passed"], false);
+        assert_eq!(status_value["cleanup"]["status"], "pending");
+        assert!(status_value["limitations"].as_array().is_some_and(|items| !items.is_empty()));
+
+        // job_operation safe read actions: state, status, journal, artifact.
+        let state_action = call_catalog_tool(
+            "job_operation",
+            json!({"job_dir": job_dir_text, "action": "state"}),
+        );
+        let state_value = assert_structured_success(&state_action);
+        assert_eq!(state_value["action"], "state");
+        assert_eq!(state_value["phase"], "queued");
+        assert_eq!(state_value["operations_total"], 1);
+        let status_action = call_catalog_tool(
+            "job_operation",
+            json!({"job_dir": job_dir_text, "action": "status"}),
+        );
+        let status_action_value = assert_structured_success(&status_action);
+        assert_eq!(status_action_value["action"], "status");
+        let journal_action = call_catalog_tool(
+            "job_operation",
+            json!({"job_dir": job_dir_text, "action": "journal", "count": 1}),
+        );
+        let journal_value = assert_structured_success(&journal_action);
+        assert_eq!(journal_value["action"], "journal");
+        assert_eq!(journal_value["returned_count"], 1);
+        assert_eq!(journal_value["operation_count"], 1);
+        assert!(journal_value["records"].as_array().is_some_and(|rows| rows.len() == 1));
+        let artifact_action = call_catalog_tool(
+            "job_operation",
+            json!({
+                "job_dir": job_dir_text,
+                "action": "artifact",
+                "params": {"artifact": saved_artifact.id}
+            }),
+        );
+        let artifact_value = assert_structured_success(&artifact_action);
+        assert_eq!(artifact_value["action"], "artifact");
+        assert_eq!(artifact_value["ok"], true);
+        let bad_artifact_params = call_catalog_tool(
+            "job_operation",
+            json!({
+                "job_dir": job_dir_text,
+                "action": "artifact",
+                "params": {"artifact": saved_artifact.id, "extra": 1}
+            }),
+        );
+        assert_eq!(bad_artifact_params["result"]["isError"], true);
+        assert!(bad_artifact_params["result"]["content"][0]["text"]
+            .as_str()
+            .expect("error")
+            .contains("must contain only \"artifact\""));
+
+        // Advance one deterministic step so hold/resume restore a non-queued phase.
+        let step = call_catalog_tool(
+            "job_operation",
+            json!({
+                "job_dir": job_dir_text,
+                "action": "step",
+                "allow_execution": true,
+                "count": 1
+            }),
+        );
+        let step_value = assert_structured_success(&step);
+        assert_eq!(step_value["phase"], "freezing");
+
+        let hold = call_catalog_tool(
+            "hold_execution_job",
+            json!({"state_root": state_root_text, "review_id": review_id, "job_id": job_id}),
+        );
+        let hold_value = assert_structured_success(&hold);
+        assert_eq!(hold_value["held"], true);
+        assert_eq!(hold_value["already_held"], false);
+        assert_eq!(hold_value["phase"], "paused");
+        assert_eq!(hold_value["hold"]["takes_effect"], "current_step");
+        let checkpoint = hold_value["hold"]["checkpoint_sha256"]
+            .as_str()
+            .expect("checkpoint")
+            .to_string();
+        assert_eq!(checkpoint.len(), 64);
+        assert!(hold_value["journal_operation_id"].as_str().is_some_and(|id| id.starts_with("op-")));
+        let hold_again = call_catalog_tool(
+            "hold_execution_job",
+            json!({"state_root": state_root_text, "review_id": review_id, "job_id": job_id}),
+        );
+        let hold_again_value = assert_structured_success(&hold_again);
+        assert_eq!(hold_again_value["already_held"], true);
+        assert_eq!(hold_again_value["hold"]["checkpoint_sha256"], checkpoint);
+
+        let held_status = call_catalog_tool(
+            "execution_job_status",
+            json!({"state_root": state_root_text, "review_id": review_id, "job_id": job_id}),
+        );
+        let held_status_value = assert_structured_success(&held_status);
+        assert_eq!(held_status_value["phase"], "paused");
+        assert_eq!(held_status_value["held"], true);
+        assert_eq!(held_status_value["terminal"], false);
+
+        let resume_without_allow = call_catalog_tool(
+            "resume_execution_job",
+            json!({"state_root": state_root_text, "review_id": review_id, "job_id": job_id}),
+        );
+        assert_eq!(resume_without_allow["result"]["isError"], true);
+        assert!(resume_without_allow["result"]["content"][0]["text"]
+            .as_str()
+            .expect("error")
+            .contains("allow_execution=True is required"));
+
+        // Tampering with the persisted state breaks the recorded checkpoint identity.
+        let original_state = store.read_state().expect("read state");
+        let mut tampered = original_state.clone();
+        tampered.step_count += 7;
+        store.write_state(&tampered).expect("write tampered state");
+        let tampered_resume = call_catalog_tool(
+            "resume_execution_job",
+            json!({
+                "state_root": state_root_text,
+                "review_id": review_id,
+                "job_id": job_id,
+                "allow_execution": true
+            }),
+        );
+        assert_eq!(tampered_resume["result"]["isError"], true);
+        assert!(tampered_resume["result"]["content"][0]["text"]
+            .as_str()
+            .expect("error")
+            .contains("checkpoint identities do not match"));
+        store.write_state(&original_state).expect("restore state");
+
+        let bad_extra = call_catalog_tool(
+            "resume_execution_job",
+            json!({
+                "state_root": state_root_text,
+                "review_id": review_id,
+                "job_id": job_id,
+                "allow_execution": true,
+                "extra_seconds": -5
+            }),
+        );
+        assert_eq!(bad_extra["result"]["isError"], true);
+        assert!(bad_extra["result"]["content"][0]["text"]
+            .as_str()
+            .expect("error")
+            .contains("extra_seconds must be a positive finite number"));
+
+        let resume = call_catalog_tool(
+            "resume_execution_job",
+            json!({
+                "state_root": state_root_text,
+                "review_id": review_id,
+                "job_id": job_id,
+                "allow_execution": true,
+                "extra_seconds": 60,
+                "extra_tokens": 100,
+                "deliver": true,
+                "checks_local": true,
+                "exclude_unrunnable": false
+            }),
+        );
+        let resume_value = assert_structured_success(&resume);
+        assert_eq!(resume_value["resumed"], true);
+        assert_eq!(resume_value["phase"], "freezing");
+        assert_eq!(resume_value["checkpoint"]["verified"], true);
+        assert_eq!(resume_value["budget"]["extra_seconds"], 60.0);
+        assert_eq!(resume_value["budget"]["extra_tokens"], 100);
+        assert_eq!(resume_value["options"]["deliver"], true);
+        assert_eq!(resume_value["hold"]["active"], false);
+        assert_eq!(store.read_state().expect("state").phase, JobPhase::Freezing);
+
+        // Cancel requires authorization, is idempotent, and preserves evidence.
+        let cancel_without_allow = call_catalog_tool(
+            "cancel_execution_job",
+            json!({"state_root": state_root_text, "review_id": review_id, "job_id": job_id}),
+        );
+        assert_eq!(cancel_without_allow["result"]["isError"], true);
+        assert!(cancel_without_allow["result"]["content"][0]["text"]
+            .as_str()
+            .expect("error")
+            .contains("allow_execution=True is required"));
+        let cancel = call_catalog_tool(
+            "cancel_execution_job",
+            json!({
+                "state_root": state_root_text,
+                "review_id": review_id,
+                "job_id": job_id,
+                "allow_execution": true
+            }),
+        );
+        let cancel_value = assert_structured_success(&cancel);
+        assert_eq!(cancel_value["cancelled"], true);
+        assert_eq!(cancel_value["already_cancelled"], false);
+        assert_eq!(cancel_value["phase"], "cancelled");
+        assert_eq!(cancel_value["terminal"], true);
+        assert_eq!(cancel_value["logs_retained"], true);
+        assert_eq!(cancel_value["artifacts_retained"], true);
+        let cancelled_status = call_catalog_tool(
+            "execution_job_status",
+            json!({"state_root": state_root_text, "review_id": review_id, "job_id": job_id}),
+        );
+        let cancelled_status_value = assert_structured_success(&cancelled_status);
+        assert_eq!(cancelled_status_value["phase"], "cancelled");
+        assert_eq!(cancelled_status_value["terminal"], true);
+        assert_eq!(cancelled_status_value["hold"]["active"], false);
+        let cancel_again = call_catalog_tool(
+            "cancel_execution_job",
+            json!({
+                "state_root": state_root_text,
+                "review_id": review_id,
+                "job_id": job_id,
+                "allow_execution": true
+            }),
+        );
+        let cancel_again_value = assert_structured_success(&cancel_again);
+        assert_eq!(cancel_again_value["already_cancelled"], true);
+        let resume_cancelled = call_catalog_tool(
+            "resume_execution_job",
+            json!({
+                "state_root": state_root_text,
+                "review_id": review_id,
+                "job_id": job_id,
+                "allow_execution": true
+            }),
+        );
+        assert_eq!(resume_cancelled["result"]["isError"], true);
+        assert!(resume_cancelled["result"]["content"][0]["text"]
+            .as_str()
+            .expect("error")
+            .contains("terminal"));
+
+        // Cleanup removes only empty owned workspace directories and keeps evidence.
+        let cleanup_without_allow = call_catalog_tool(
+            "cleanup_execution_job",
+            json!({"state_root": state_root_text, "review_id": review_id, "job_id": job_id}),
+        );
+        assert_eq!(cleanup_without_allow["result"]["isError"], true);
+        let cleanup = call_catalog_tool(
+            "cleanup_execution_job",
+            json!({
+                "state_root": state_root_text,
+                "review_id": review_id,
+                "job_id": job_id,
+                "allow_execution": true
+            }),
+        );
+        let cleanup_value = assert_structured_success(&cleanup);
+        assert_eq!(cleanup_value["status"], "complete");
+        assert_eq!(cleanup_value["artifacts_preserved"], true);
+        assert!(cleanup_value["cleaned"].as_array().is_some_and(|rows| rows.len() == 2));
+        assert!(!job_dir.join("worktree").exists());
+        assert!(!job_dir.join("original-worktree").exists());
+        assert!(job_dir.join("artifacts").is_dir());
+        assert!(job_dir.join("config.json").is_file());
+        assert!(job_dir.join("state.json").is_file());
+        assert!(job_dir.join("operations.jsonl").is_file());
+        let journal_after = call_catalog_tool(
+            "job_operation",
+            json!({"job_dir": job_dir_text, "action": "journal", "count": 100}),
+        );
+        let journal_after_value = assert_structured_success(&journal_after);
+        assert!(journal_after_value["operation_count"].as_u64().unwrap_or(0) >= 5);
+        let artifact_after = call_catalog_tool(
+            "job_operation",
+            json!({
+                "job_dir": job_dir_text,
+                "action": "artifact",
+                "params": {"artifact": saved_artifact.id}
+            }),
+        );
+        let artifact_after_value = assert_structured_success(&artifact_after);
+        assert_eq!(artifact_after_value["ok"], true);
+
+        // A non-empty workspace directory is preserved and reported as pending.
+        let non_empty = job_dir.join("worktree");
+        std::fs::create_dir_all(&non_empty).expect("recreate worktree");
+        std::fs::write(non_empty.join("keep.txt"), "precious").expect("write kept file");
+        let cleanup_pending = call_catalog_tool(
+            "cleanup_execution_job",
+            json!({
+                "state_root": state_root_text,
+                "review_id": review_id,
+                "job_id": job_id,
+                "allow_execution": true
+            }),
+        );
+        let cleanup_pending_value = assert_structured_success(&cleanup_pending);
+        assert_eq!(cleanup_pending_value["status"], "pending");
+        assert_eq!(non_empty.join("keep.txt").is_file(), true);
+        assert!(cleanup_pending_value["pending"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(|row| row["reason"]
+                .as_str()
+                .is_some_and(|reason| reason.contains("directory is not empty")))));
+        // Once the preserved directory is emptied, a retry cleans it and clears stale workspace pending rows.
+        std::fs::remove_file(non_empty.join("keep.txt")).expect("remove kept file");
+        let cleanup_retry = call_catalog_tool(
+            "cleanup_execution_job",
+            json!({
+                "state_root": state_root_text,
+                "review_id": review_id,
+                "job_id": job_id,
+                "allow_execution": true
+            }),
+        );
+        let cleanup_retry_value = assert_structured_success(&cleanup_retry);
+        assert_eq!(cleanup_retry_value["status"], "complete");
+        assert!(cleanup_retry_value["pending"].as_array().is_some_and(Vec::is_empty));
+        assert!(!non_empty.exists());
+        let cleanup_blocked = call_catalog_tool(
+            "cleanup_execution_job",
+            json!({
+                "state_root": state_root_text,
+                "review_id": review_id,
+                "job_id": "missing-job",
+                "allow_execution": true
+            }),
+        );
+        assert_eq!(cleanup_blocked["result"]["isError"], true);
+        assert!(cleanup_blocked["result"]["content"][0]["text"]
+            .as_str()
+            .expect("error")
+            .contains("FileNotFoundError"));
+
+        // Wrong review id and malformed identifiers are refused.
+        let wrong_review = call_catalog_tool(
+            "execution_job_status",
+            json!({
+                "state_root": state_root_text,
+                "review_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "job_id": job_id
+            }),
+        );
+        assert_eq!(wrong_review["result"]["isError"], true);
+        assert!(wrong_review["result"]["content"][0]["text"]
+            .as_str()
+            .expect("error")
+            .contains("does not belong to review"));
+        let bad_job_id = call_catalog_tool(
+            "execution_job_status",
+            json!({
+                "state_root": state_root_text,
+                "review_id": review_id,
+                "job_id": "../escape"
+            }),
+        );
+        assert_eq!(bad_job_id["result"]["isError"], true);
+        let bad_review_id = call_catalog_tool(
+            "execution_job_status",
+            json!({"state_root": state_root_text, "review_id": "bad", "job_id": job_id}),
+        );
+        assert_eq!(bad_review_id["result"]["isError"], true);
+        assert!(bad_review_id["result"]["content"][0]["text"]
+            .as_str()
+            .expect("error")
+            .contains("32-character review identifier"));
+        let unknown_hold_param = call_catalog_tool(
+            "hold_execution_job",
+            json!({
+                "state_root": state_root_text,
+                "review_id": review_id,
+                "job_id": job_id,
+                "force": true
+            }),
+        );
+        assert_eq!(unknown_hold_param["result"]["isError"], true);
+        assert!(unknown_hold_param["result"]["content"][0]["text"]
+            .as_str()
+            .expect("error")
+            .contains("unknown parameter force"));
+
+        // Review-scoped native job layout is also resolved and verified.
+        let review_root = root.join("review-root");
+        let review_job_id = "job-2";
+        let review_job_dir = review_root
+            .join("reviews")
+            .join(review_id)
+            .join("jobs")
+            .join(review_job_id);
+        let review_branch = branch_for_job(review_job_id).expect("branch");
+        let review_config = JobConfig::new(
+            review_job_id,
+            root.join("repo"),
+            &review_job_dir,
+            review_branch,
+            "abc123",
+        );
+        JobStore::new(&review_job_dir)
+            .init(&review_config)
+            .expect("init review job");
+        let review_status = call_catalog_tool(
+            "execution_job_status",
+            json!({
+                "state_root": review_root.to_string_lossy(),
+                "review_id": review_id,
+                "job_id": review_job_id
+            }),
+        );
+        let review_status_value = assert_structured_success(&review_status);
+        assert_eq!(review_status_value["job_id"], review_job_id);
+        assert_eq!(review_status_value["phase"], "queued");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn tools_call_discover_performance_claims_scans_statically_and_writes_bounded_output() {
+        let root = mcp_temp_dir("perf-claims-mcp");
+        let repo = root.join("repo");
+        std::fs::create_dir_all(repo.join("tests")).expect("create tests");
+        std::fs::create_dir_all(repo.join("benchmarks")).expect("create benchmarks");
+        std::fs::write(
+            repo.join("README.md"),
+            "# Demo\n\n## Performance\n\nOur parser is 3x faster and shows 12 ms latency.\n\n```\nthroughput 500 req/s\n```\n",
+        )
+        .expect("write readme");
+        std::fs::write(
+            repo.join("tests").join("test_speed.py"),
+            "import timeit\n\ndef benchmark_sorting():\n    return 1\n",
+        )
+        .expect("write test");
+        std::fs::write(
+            repo.join("benchmarks").join("run.sh"),
+            "#!/bin/sh\npytest --benchmark-only\n",
+        )
+        .expect("write shell");
+        std::fs::write(
+            repo.join("pyproject.toml"),
+            "[tool.pytest.ini_options]\nmarkers = [\"benchmark: performance\"]\n",
+        )
+        .expect("write pyproject");
+        let repo_text = repo.to_string_lossy().into_owned();
+        let response = call_catalog_tool("discover_performance_claims", json!({"path": repo_text}));
+        let value = assert_structured_success(&response);
+        assert_eq!(value["operation"], "discover_performance_claims");
+        assert_eq!(value["complete"], false);
+        assert!(value["warnings"]
+            .as_array()
+            .is_some_and(|warnings| warnings.iter().any(|warning| warning
+                .as_str()
+                .is_some_and(|text| text.contains("Git tracking was not consulted")))));
+        assert!(value["summary"]["files"].as_u64().unwrap_or(0) >= 4);
+        assert!(value["summary"]["files_read_by_language"]["python"].as_u64().unwrap_or(0) >= 1);
+        let candidates = value["candidates"].as_array().expect("candidates");
+        assert!(!candidates.is_empty());
+        assert!(value["summary"]["candidates"]["statement"].as_u64().unwrap_or(0) >= 1);
+        assert!(value["summary"]["candidates"]["benchmark"].as_u64().unwrap_or(0) >= 2);
+        assert!(value["summary"]["candidates"]["automation"].as_u64().unwrap_or(0) >= 1);
+        assert!(candidates.iter().any(|candidate| {
+            candidate["kind"] == "statement"
+                && candidate["file"] == "README.md"
+                && candidate["text"].as_str().is_some_and(|text| text.contains("3x faster"))
+                && candidate["reason"].as_str().is_some_and(|reason| reason.contains("under a performance heading"))
+        }));
+        assert!(candidates.iter().any(|candidate| {
+            candidate["kind"] == "benchmark"
+                && candidate["file"] == "tests/test_speed.py"
+                && candidate["idiom"] == "benchmark-function"
+                && candidate["reason"].as_str().is_some_and(|reason| reason.contains("in a test file"))
+        }));
+        assert!(candidates.iter().any(|candidate| {
+            candidate["kind"] == "benchmark"
+                && candidate["file"] == "tests/test_speed.py"
+                && candidate["idiom"] == "timeit"
+        }));
+        assert!(candidates.iter().any(|candidate| {
+            candidate["kind"] == "automation"
+                && candidate["file"] == "benchmarks/run.sh"
+                && candidate["idiom"] == "pytest-benchmark"
+        }));
+        assert!(candidates.iter().any(|candidate| {
+            candidate["kind"] == "benchmark" && candidate["file"] == "benchmarks"
+        }));
+        assert!(candidates.iter().any(|candidate| {
+            candidate["kind"] == "automation" && candidate["file"] == "pyproject.toml"
+        }));
+
+        // Output must be a new .json outside the repository or under .nanolize.
+        let inside = repo.join("claims.json");
+        let inside_response = call_catalog_tool(
+            "discover_performance_claims",
+            json!({"path": repo_text, "output": inside.to_string_lossy()}),
+        );
+        assert_eq!(inside_response["result"]["isError"], true);
+        assert!(inside_response["result"]["content"][0]["text"]
+            .as_str()
+            .expect("error")
+            .contains("outside the repository or under its .nanolize directory"));
+        let outside = root.join("claims.json");
+        let outside_response = call_catalog_tool(
+            "discover_performance_claims",
+            json!({"path": repo_text, "output": outside.to_string_lossy()}),
+        );
+        let outside_value = assert_structured_success(&outside_response);
+        assert!(outside_value.get("candidates").is_none());
+        assert_eq!(outside_value["left_out"], json!(["candidates"]));
+        assert!(outside_value["output_path"]
+            .as_str()
+            .is_some_and(|path| path.ends_with("claims.json")));
+        let written: Value =
+            serde_json::from_slice(&std::fs::read(&outside).expect("read output")).expect("json");
+        assert!(written["candidates"].as_array().is_some_and(|rows| !rows.is_empty()));
+        assert_eq!(written["summary"], value["summary"]);
+        let exists_response = call_catalog_tool(
+            "discover_performance_claims",
+            json!({"path": repo_text, "output": outside.to_string_lossy()}),
+        );
+        assert_eq!(exists_response["result"]["isError"], true);
+        assert!(exists_response["result"]["content"][0]["text"]
+            .as_str()
+            .expect("error")
+            .contains("already exists"));
+        let under_nanolize = repo.join(".nanolize").join("claims.json");
+        std::fs::create_dir_all(repo.join(".nanolize")).expect("create .nanolize");
+        let allowed = call_catalog_tool(
+            "discover_performance_claims",
+            json!({"path": repo_text, "output": under_nanolize.to_string_lossy()}),
+        );
+        assert_structured_success(&allowed);
+        assert!(under_nanolize.is_file());
+        let missing = call_catalog_tool(
+            "discover_performance_claims",
+            json!({"path": root.join("absent").to_string_lossy()}),
+        );
+        assert_eq!(missing["result"]["isError"], true);
+        assert!(missing["result"]["content"][0]["text"]
+            .as_str()
+            .expect("error")
+            .contains("FileNotFoundError"));
+        let unknown = call_catalog_tool(
+            "discover_performance_claims",
+            json!({"path": repo_text, "bogus": 1}),
+        );
+        assert_eq!(unknown["result"]["isError"], true);
+        assert!(unknown["result"]["content"][0]["text"]
+            .as_str()
+            .expect("error")
+            .contains("unknown parameter bogus"));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn tools_call_run_dashboard_status_reads_stored_run_state_without_secrets() {
+        let root = mcp_temp_dir("run-dashboard-mcp");
+        let state_root = root.join("state");
+        let run_id = "run-1";
+        let review_id = "cccccccccccccccccccccccccccccccc";
+        let run_dir = state_root.join("runs").join(run_id);
+        std::fs::create_dir_all(&run_dir).expect("create run dir");
+        std::fs::write(
+            run_dir.join("state.json"),
+            serde_json::to_vec(&json!({
+                "run_id": run_id,
+                "status": "active",
+                "current_stage": "discover",
+                "steps": [{"id": "env", "status": "done"}],
+                "metrics": [{"label": "files", "value": "12"}],
+                "review_id": review_id,
+                "job_id": "job-9",
+                "page_key": "must-not-leak-page-key",
+                "control_token": "must-not-leak-control-token",
+                "secret_extra": "must-not-leak-extra"
+            }))
+            .expect("run state json"),
+        )
+        .expect("write run state");
+        let state_root_text = state_root.to_string_lossy().into_owned();
+        let response = call_catalog_tool(
+            "run_dashboard_status",
+            json!({"state_root": state_root_text, "run_id": run_id}),
+        );
+        let value = assert_structured_success(&response);
+        assert_eq!(value["operation"], "run_dashboard_status");
+        assert_eq!(value["run_id"], run_id);
+        assert_eq!(value["status"], "active");
+        assert_eq!(value["current_stage"], "discover");
+        assert_eq!(value["stage"], "discover");
+        assert_eq!(value["review"], review_id);
+        assert_eq!(value["job"], "job-9");
+        assert_eq!(value["run"]["steps"][0]["id"], "env");
+        assert!(!response.to_string().contains("must-not-leak"));
+        assert!(value["limitations"].as_array().is_some_and(|items| !items.is_empty()));
+
+        // A flat runs/<run_id>.json fallback is also supported.
+        let flat_id = "run-2";
+        std::fs::write(
+            state_root.join("runs").join(format!("{flat_id}.json")),
+            serde_json::to_vec(&json!({
+                "status": "done",
+                "stage": "deliver",
+                "review": {"review_id": review_id},
+                "jobs": [{"job_id": "job-1"}, {"job_id": "job-2"}]
+            }))
+            .expect("flat run json"),
+        )
+        .expect("write flat run state");
+        let flat = call_catalog_tool(
+            "run_dashboard_status",
+            json!({"state_root": state_root_text, "run_id": flat_id}),
+        );
+        let flat_value = assert_structured_success(&flat);
+        assert_eq!(flat_value["status"], "done");
+        assert_eq!(flat_value["current_stage"], "deliver");
+        assert_eq!(flat_value["review"]["review_id"], review_id);
+        assert_eq!(flat_value["job"]["job_id"], "job-2");
+
+        let missing = call_catalog_tool(
+            "run_dashboard_status",
+            json!({"state_root": state_root_text, "run_id": "absent"}),
+        );
+        assert_eq!(missing["result"]["isError"], true);
+        assert!(missing["result"]["content"][0]["text"]
+            .as_str()
+            .expect("error")
+            .contains("FileNotFoundError"));
+        let invalid = call_catalog_tool(
+            "run_dashboard_status",
+            json!({"state_root": state_root_text, "run_id": "../escape"}),
+        );
+        assert_eq!(invalid["result"]["isError"], true);
+        assert!(invalid["result"]["content"][0]["text"]
+            .as_str()
+            .expect("error")
+            .contains("run_id must be non-empty letters"));
+        let missing_root = call_catalog_tool(
+            "run_dashboard_status",
+            json!({"state_root": root.join("absent").to_string_lossy(), "run_id": run_id}),
+        );
+        assert_eq!(missing_root["result"]["isError"], true);
         let _ = std::fs::remove_dir_all(&root);
     }
 }
