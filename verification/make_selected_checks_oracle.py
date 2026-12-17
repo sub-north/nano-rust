@@ -15,10 +15,11 @@ def main():
     p.add_argument("--with-static-cut", action="store_true")
     p.add_argument("--with-es-imports", action="store_true")
     p.add_argument("--with-rule2-partition", action="store_true")
+    p.add_argument("--with-saved-replay", action="store_true")
     args=p.parse_args()
     repo=args.repo.resolve()
     sys.path.insert(0,str(repo/"upstream/src"))
-    from nanolize.capabilities import carried_paths, plan_capabilities
+    from nanolize.capabilities import carried_paths, plan_capabilities, replan
     from nanolize.scopes import _scopes, circles, partition
     from nanolize.knowledge import _validated_plan
     from nanolize.code_size import TOKENIZER, BINARY_ASSETS, DOCUMENT_NAMES, DOCUMENT_SUFFIXES, FREE_CATEGORIES
@@ -297,6 +298,51 @@ def main():
                 with_check_scope=True,with_static_cut=True,with_es_imports=True,with_rule2_partition=True,upstream_error=str(err)))
             else: raise AssertionError("Original accepted an invalid dependency graph")
             print(f"PASS original exact graph refusal: {title}")
+    historical=[]
+    replay_refusals=[]
+    if args.with_saved_replay:
+        def all_float_bits(v,path=""):
+            if type(v) is float: return {path:struct.pack(">d",v).hex()}
+            if isinstance(v,dict):
+                return {k:b for name,val in v.items() for k,b in all_float_bits(val,path+"/"+name.replace("~","~0").replace("/","~1")).items()}
+            if isinstance(v,list):
+                return {k:b for i,val in enumerate(v) for k,b in all_float_bits(val,path+"/"+str(i)).items()}
+            return {}
+        for title,index,has_imports in [
+            ("historical Word-count with imports but no scope rule",0,True),
+            ("historical Shapes with neither rule nor imports",1,False),
+            ("historical explicit carry with imports and no scope rule",3,True),
+            ("historical two-owner cycle without rule warning",12,True),
+        ]:
+            row=deepcopy(cases[index])
+            frozen=row["saved_plan"]
+            archival=replan(frozen,scopes=None,file_imports=frozen.get("file_imports") if has_imports else None,
+                            warnings=frozen["size_measurement"]["warnings"])
+            expected=_validated_plan(archival)
+            assert expected==archival and "scopes" not in expected and ("file_imports" in expected)==has_imports
+            if index==12:
+                assert expected["warnings"]==[] and "circle" in frozen["warnings"][0]
+            if index==3:
+                assert "carry_left_out" not in expected["selection"] and "report.py" in carried_paths(expected)
+            assert "findings" not in expected
+            row.update(case=title,saved_plan=archival,with_saved_replay=True,expected_replay=expected,
+                       expected_legacy_partition=_scopes(expected),replay_float_bits=all_float_bits(expected))
+            historical.append(row)
+            print(f"PASS original full saved-plan historical replay: {title}; {len(expected)} top-level fields; scopes={len(row['expected_legacy_partition'])}")
+        mutations=[
+            ("frozen manifest no longer binds raw source",0,lambda p:p["manifest"].update(goal="Changed, not freshly reviewed")),
+            ("frozen graph ownership changed",0,lambda p:p["capabilities"][0].update(files=[])),
+            ("an unrecorded empty findings key cannot be injected",1,lambda p:p.update(findings=[])),
+            ("older frozen import graph cannot name its own file",0,lambda p:p["file_imports"].update({"core.py":["core.py"]})),
+            ("unknown saved replay field cannot be persisted",0,lambda p:p.update(unreviewed_replay=True)),
+        ]
+        for title,index,mutate in mutations:
+            bad=deepcopy(historical[index]["saved_plan"])
+            mutate(bad)
+            try: _validated_plan(bad)
+            except ValueError as err: replay_refusals.append({"case":title,"base_case":index,"saved_plan":bad,"upstream_error":str(err)})
+            else: raise AssertionError("Original accepted a deliberately altered historical plan")
+            print(f"PASS original historical replay refusal: {title}")
     refused=[]
     for label,carry,excluded,rate in [
         ("duplicate raw carry",["core.py","core.py"],[],50),
@@ -323,7 +369,7 @@ def main():
                 "declarations":v.declaration_suffixes,"verifier":v.verifier_files} for k,v in ECOSYSTEMS.items()}}
     args.output.parent.mkdir(parents=True,exist_ok=True)
     args.output.write_text(canonical(dict(pin="749b983b059d8ccc957b9e717709bb68a011b1b7",
-                                            cases=cases,refused=refused,saved_refusals=tampered,invalid_checks=invalid_checks,graph_refusals=graph_refusals,rules=rules))+"\n",encoding="utf-8")
+                                            cases=cases,refused=refused,saved_refusals=tampered,invalid_checks=invalid_checks,graph_refusals=graph_refusals,historical=historical,replay_refusals=replay_refusals,rules=rules))+"\n",encoding="utf-8")
 
 if __name__=="__main__":
     main()
