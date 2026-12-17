@@ -106,21 +106,21 @@ def main():
                              'const int sample = 7;\n'),
             "app/shared.h": "/* adjacent quoted match */\n",
             "app/stdio.h": "/* adjacent standard name wins only for a quote */\n",
-            "vendor/isolated.h": "/* unique non-standard bracket */\n",
-            "vendor/compat/feature.h": "/* unique from explicit suffix */\n",
+            "kit/isolated.h": "/* unique non-standard bracket */\n",
+            "kit/compat/feature.h": "/* unique from explicit suffix */\n",
             "other/feature.h": "/* same basename, different suffix */\n",
-            "vendor/extra.h": "/* static even inside a disabled branch */\n",
-            "vendor/shared.h": "/* quoted sibling takes precedence */\n",
+            "kit/extra.h": "/* static even inside a disabled branch */\n",
+            "kit/shared.h": "/* quoted sibling takes precedence */\n",
             "other/collision.h": "/* ambiguous angle */\n",
-            "vendor/collision.h": "/* ambiguous angle */\n",
-            "vendor/stdlib.h": "/* angle form does not shadow a standard header */\n",
+            "kit/collision.h": "/* ambiguous angle */\n",
+            "kit/stdlib.h": "/* angle form does not shadow a standard header */\n",
         }.items():
             file=cut_root/rel
             file.parent.mkdir(parents=True,exist_ok=True)
             file.write_bytes(content.encode("utf-8"))
         cut_manifest={"schema_version":1,"name":"Static include fixture","goal":"Trace selected source without preprocessor execution",
                       "capabilities":[{"id":"app","label":"Keep public app","paths":["app"],"required":True},
-                                      {"id":"vendors","label":"Leave out optional files","paths":["vendor","other"]}],
+                                      {"id":"vendors","label":"Leave out optional files","paths":["kit","other"]}],
                       "checks":[]}
         inputs.append(("one labeled static C and C++ include probe",cut_root,cut_manifest,["vendors"],50,True,[]))
     cases=[]
@@ -149,8 +149,8 @@ def main():
               f"configuration={valid['selection']['configuration_tokens']}; target={valid['source_budget']['target_tokens']}")
     if args.with_static_cut:
         authored=cases[-1]["saved_plan"]
-        assert authored["scopes"]["includes"]=={"app/main.cpp":["app/shared.h","app/stdio.h","vendor/compat/feature.h","vendor/extra.h","vendor/isolated.h"]},authored["scopes"]
-        assert "vendor/isolated.h" not in authored["selection"]["retained_files"]
+        assert authored["scopes"]["includes"]=={"app/main.cpp":["app/shared.h","app/stdio.h","kit/compat/feature.h","kit/extra.h","kit/isolated.h"]},authored["scopes"]
+        assert "kit/isolated.h" not in authored["selection"]["retained_files"]
         print("PASS original cut keeps static edges in full inventory after optional owner removal; ignores self, ambiguity, and standard angle shadow")
     mixed_plan=cases[7]["saved_plan"]
     classified={k:[check["name"] for check in bucket] for k,bucket in mixed_plan["checks"].items()}
