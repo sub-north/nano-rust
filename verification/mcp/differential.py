@@ -2,9 +2,10 @@
 from oracle import *
 import shutil
 
-binary=str(pathlib.Path("rust/target/debug/examples/sub_nano_mcp.exe").resolve(strict=True))
+binary=str(pathlib.Path("rust/target/release/examples/sub_nano_mcp.exe").resolve(strict=True))
 example=pathlib.Path("upstream/examples/capability_project").resolve()
 def check(d):
+    d=str(pathlib.Path(d).resolve(strict=True))
     call=lambda i,n,**a:msg(i,'tools/call',name=n,arguments={'path':d,**a})
     inspect='inspect_repository'
     discover='discover_capabilities'
@@ -18,6 +19,8 @@ def check(d):
     print('2 restricted names /',len(ref[1]['result']['tools']),'registered upstream operations')
     for a,b in zip(ref[2:],got[2:],strict=True):
         if a['id']>=7:
+            assert 'structuredContent' in a['result'],a
+            assert 'structuredContent' in b['result'],b
             expected=a['result']['structuredContent']
             actual=b['result']['structuredContent']
             assert expected==actual,(a['id'],sorted(k for k in expected.keys()|actual.keys() if expected.get(k)!=actual.get(k)))
@@ -38,3 +41,5 @@ with tempfile.TemporaryDirectory() as d:
 with tempfile.TemporaryDirectory() as d:
     (pathlib.Path(d)/'unicode.py').write_text('def café(value):\n    return value * 3\n',encoding='utf8')
     check(d)
+
+check(str(pathlib.Path('upstream/src/nanolize').resolve(strict=True)))

@@ -8,7 +8,11 @@ def msg(i, method, **params):
 init=msg(1,'initialize',protocolVersion='unknown',clientInfo={'name':'contract','version':'1'},capabilities={})
 ready=dict(jsonrpc='2.0',method='notifications/initialized')
 def run(command, directory, seq):
-    p=subprocess.Popen(command,cwd=directory,env=dict(os.environ,PYTHONPATH=src,PYTHONDONTWRITEBYTECODE='1'),stdin=subprocess.PIPE,stdout=subprocess.PIPE)
+    env=dict(os.environ,PYTHONPATH=src,PYTHONDONTWRITEBYTECODE='1',PYTHONUTF8='1')
+    if command!=oracle:
+        env={k:v for k,v in env.items() if not k.upper().startswith("PYTHON")}
+        env['PATH']=r"C:\Program Files\Git\cmd;C:\Windows\System32;C:\Windows"
+    p=subprocess.Popen(command,cwd=directory,env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE)
     try:
         replies=[]
         for q in seq:
@@ -30,7 +34,7 @@ probe=[init,ready,msg(2,'tools/list'),msg(3,'tools/call',name='inspect_repositor
 if __name__=='__main__':
     with tempfile.TemporaryDirectory() as d:
         replies=run(oracle,d,probe)
-        print(replies[0]['result']['protocolVersion'])
+        print(replies[0]['result']['protocolVersion'],replies[0]['result']['capabilities'])
         tools=replies[1]['result']['tools']
         print('Registered:',len(tools))
         for t in tools:

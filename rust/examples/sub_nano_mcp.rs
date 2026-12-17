@@ -16,6 +16,7 @@ const DISCOVER:&str="discover_capabilities";
 const LIMIT:u64=1<<20;
 
 struct Session {
+    selected: String,
     analysis: analysis::Snapshot,
     discovery: Value,
 }
@@ -26,7 +27,7 @@ fn open(path:&Path)->Result<Session>{
     ensure!(canonical.is_dir() && canonical.parent().is_some() && matches!(canonical.components().next(),Some(Component::Prefix(p)) if matches!(p.kind(),Prefix::VerbatimDisk(_))),"Refusing entire drive or network path");
     let root=Path::new(canonical.to_str().context("Invalid path")?.trim_start_matches(r"\\?\"));
     let repo=snapshot::read(root,".")?;
-    Ok(Session{analysis:repo.snapshot()?, discovery:discovery::discover(&repo)})
+    Ok(Session{selected:path.to_str().context("Invalid project path")?.to_owned(),analysis:repo.snapshot()?, discovery:discovery::discover(&repo)})
 }
 
 fn describe(name:&str)->Value{
@@ -58,7 +59,7 @@ fn call(session:&Session,params:&Value)->Value{
         let labels=unknown.into_iter().take(20).map(|k|k.chars().take(80).collect::<String>()).collect::<Vec<_>>().join(", ");
         return failed(&format!("{name}: unknown parameter {labels} (parameters: {}). If a skill of the nanolize plugin told you to pass it, the plugin's skills are older than this runtime: install the plugin again.",known.join(", ")));
     }
-    if args.get("path").and_then(Value::as_str)!=Some(session.analysis.root.as_str()){
+    if !matches!(args.get("path").and_then(Value::as_str),Some(p) if p==session.selected || p==session.analysis.root){
         return failed("Only the startup repository is available");
     }
     let report=if name==INSPECT{
