@@ -1,6 +1,7 @@
 mod analysis;
 mod check_scope;
 mod discovery;
+mod job_tools;
 mod node;
 mod planner;
 mod scope_check;
@@ -71,7 +72,7 @@ fn run() -> Result<()> {
         "plan" => plan(rest),
         "count-tokens" => token_count::run(rest),
         "prompts" => prompts(rest),
-        "job-tools" => print_embedded("job_tools.json", include_str!("../data/job_tools.json")),
+        "job-tools" => job_tools::catalog_json(),
         "identity" => identity(rest),
         "workflow" => print_embedded("workflow.json", include_str!("../assets/workflow.json")),
         "scope-audit" => scope_audit(rest),
