@@ -160,3 +160,7 @@ pub(crate) fn read(root:&Path) -> Result<BTreeMap<String,Vec<u8>>> {
     drop(directories);
     Ok(result)
 }
+
+#[cfg(all(test,windows))]
+#[path = "hardened_export_tests.rs"]
+mod hardened_export_tests;
