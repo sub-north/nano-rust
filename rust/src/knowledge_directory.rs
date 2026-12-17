@@ -115,3 +115,8 @@ pub(crate) fn validated_files(files: &BTreeMap<String,Vec<u8>>) -> Result<crate:
     ensure!(files["overview.md"]==overview(&package)?.as_bytes(),"Knowledge overview differs from its package");
     Ok(validated)
 }
+
+#[cfg(test)]
+pub(crate) fn plain_package_controls_for_compile()->(Value,Value){
+    (RULES["limitations"].clone(),RULES["rewrite_policy_standard"].clone())
+}

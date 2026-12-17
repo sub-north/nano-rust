@@ -27,7 +27,7 @@ const STALE:&str="Knowledge capability semantics are stale. Remove the old knowl
 const EARLIER:&str="This was written by an earlier version of nanolize: the knowledge holds test facts. This version writes no test facts and lends the original's source to every author call, and it reads no plan, job, bundle or report of the earlier kind. Use the version that wrote it, or start a new run with this one.";
 static PUBLIC_PROMPTS:LazyLock<Value>=LazyLock::new(||serde_json::from_str(include_str!(
     "../../upstream/src/nanolize/prompts/prompts.json")).expect("embedded pinned public knowledge catalog"));
-fn prompt(key:&str)->Result<String>{
+pub(super) fn prompt(key:&str)->Result<String>{
     let lines=PUBLIC_PROMPTS["prompts"][key]["text"].as_array().context("Missing pinned knowledge prompt")?;
     lines.iter().map(|line|{
         if let Some(text)=line.as_str(){return Ok(text.to_owned());}
@@ -41,7 +41,7 @@ fn bounded(value:&Value)->Result<()>{
     Ok(())
 }
 fn identity(value:&Value)->Result<String>{Ok(crate::snapshot::sha(&super::bytes(value)?))}
-fn opaque(prefix:&str,fields:Value)->Result<String>{Ok(format!("{prefix}-{}",&identity(&fields)?[..24]))}
+pub(super) fn opaque(prefix:&str,fields:Value)->Result<String>{Ok(format!("{prefix}-{}",&identity(&fields)?[..24]))}
 fn default_array<'a>(row:&'a Value,key:&str,limit:usize)->Result<&'a [Value]>{
     match row.get(key){Some(value)=>super::array(value,limit,key),None=>Ok(&[])}
 }
