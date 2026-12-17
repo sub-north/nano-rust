@@ -12,7 +12,7 @@ fn oracle()->Result<Option<Value>> {
 
 // This driver exercises live path normalization, then reuses the current
 // native desktop normalization/ownership code. It is not a production route.
-fn live_relative(root:&Path, raw:&str)->Result<String> {
+pub(crate) fn live_relative(root:&Path, raw:&str)->Result<String> {
     use std::os::windows::fs::MetadataExt;
     ensure!(!raw.is_empty()&&!raw.contains(['\0','\\']),
         "Capability paths must be nonempty repository-relative paths");

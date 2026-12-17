@@ -126,6 +126,9 @@ pub(crate) fn projection(case:&Value,rules:&Value)->Result<Value>{
     ensure!(numeric>0.0,"A rewrite source target must be greater than 0 percent");
     let mut ownership_manifest=raw.clone();
     ownership_manifest.as_object_mut().context("Missing ordinary manifest")?.shift_remove("carry");
+    if case["with_check_scope"]==true {
+        crate::selected_checks_tests::validate_scope_declarations(root,&ownership_manifest)?;
+    }
     let live=crate::live_ownership_tests::desktop_value(root,&ownership_manifest)?;
     ensure!(live["inventory"]==source,"The plain live ownership report lost or changed a measured inventory path");
 
@@ -193,8 +196,9 @@ pub(crate) fn projection(case:&Value,rules:&Value)->Result<Value>{
         // saved legacy form and must retain all carried files.
         let inferred_modern=before.contains_key("carry_left_out")||left_out.is_empty();
         if !inferred_modern{left_out.clear();}
-        let earliest=["file_imports","scopes","checks"].into_iter().find(|key|live[*key]!=saved[*key]);
-        println!("TRACE {}: saved carry policy {}; first unchecked import/cut/check-scope difference in this invocation: {}",
+        let trace_fields: &[&str] = if case["with_check_scope"] == true { &["file_imports", "scopes"] } else { &["file_imports", "scopes", "checks"] };
+        let earliest=trace_fields.iter().copied().find(|key|live[*key]!=saved[*key]);
+        println!("TRACE {}: saved carry policy {}; first unchecked field difference in this invocation: {}",
             case["case"],if inferred_modern {"modern"}else{"legacy"},earliest.unwrap_or("none observed"));
     } else if case["carry_follows_selection"].as_bool()==Some(false) {
         left_out.clear();
@@ -242,9 +246,15 @@ pub(crate) fn projection(case:&Value,rules:&Value)->Result<Value>{
         "protected_configuration_files":config_paths,"complete":measured["complete"],"warnings":measured["warnings"],
         "author_budget":author,"carried_paths":carried,"carried_paths_measured":with_measured,"normalized_carry":carry});
     if case["with_check_scope"]==true {
-        // Behavior-red: the old desktop report keeps every scope's checks.
-        result["checks"]=live["checks"].clone();
-        result["unverified_capabilities"]=live["unverified_capabilities"].clone();
+        let (buckets,unverified)=crate::selected_checks_tests::scope_checks(
+            &live["manifest"],rows,&result["selection"]["kept"])?;
+        if let Some(saved)=case.get("saved_plan") {
+            ensure!(saved["checks"]==buckets,"Saved selected check buckets differ from the native classified checks");
+            ensure!(saved["unverified_capabilities"]==unverified,
+                "Saved unverified capabilities differ from the native selected coverage");
+        }
+        result["checks"]=buckets;
+        result["unverified_capabilities"]=unverified;
     }
     Ok(result)
 }
