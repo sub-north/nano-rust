@@ -12,10 +12,8 @@ fn original_files() -> BTreeMap<String,Vec<u8>> {
     value.into_iter().map(|(name, body)|(name, body.into_bytes())).collect()
 }
 
-// Explicit baseline: validating just the index syntax is not directory integrity.
 fn check_files(files: &BTreeMap<String,Vec<u8>>) -> anyhow::Result<()> {
-    crate::strict_records::parse(&files["index.json"],16*1024*1024)?;
-    Ok(())
+    crate::knowledge_directory::verify_files(files)
 }
 
 #[test]
