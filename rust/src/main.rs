@@ -1,7 +1,17 @@
+#![recursion_limit = "512"]
 #![windows_subsystem = "windows"]
+mod snapshot;
+mod syntax;
+mod viewer;
+
 mod analysis;
 mod desktop;
+mod discovery;
 mod engine;
+#[cfg(test)]
+mod native_tests;
+mod node;
+mod planner;
 use anyhow::Result;
 use serde_json::Value;
 

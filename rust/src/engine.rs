@@ -1,28 +1,32 @@
-use crate::analysis::{Snapshot, inspect};
+use crate::{analysis::inspect, discovery, snapshot};
 use anyhow::{Context, Result, bail, ensure};
-use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
-    io::Write,
-    os::windows::process::CommandExt,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
 };
-
 pub fn app_dir() -> Result<PathBuf> {
     let exe = std::env::current_exe()?;
-    let app = exe
-        .parent()
-        .context("Missing application directory")?
-        .join("Nanolize");
-    ensure!(
-        app.join("compat.py").is_file(),
-        "Keep the Nanolize folder beside Nanolize.exe"
-    );
-    Ok(app)
+    let parent = exe.parent().context("Missing application directory")?;
+    for candidate in [
+        parent.join("Nanolize"),
+        parent.to_path_buf(),
+        parent.join("../../.."),
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".."),
+    ] {
+        if candidate
+            .join("upstream/examples/capability_project/capabilities.json")
+            .is_file()
+            && candidate.join("verification/self-map.json").is_file()
+        {
+            let full = candidate.canonicalize()?;
+            return Ok(PathBuf::from(
+                full.to_string_lossy().trim_start_matches(r"\\?\"),
+            ));
+        }
+    }
+    Ok(parent.to_path_buf())
 }
-
 fn repository(value: &Value) -> Result<PathBuf> {
     let raw = value
         .as_str()
@@ -50,34 +54,6 @@ fn repository(value: &Value) -> Result<PathBuf> {
     ))
 }
 
-#[derive(Deserialize)]
-struct Evidence {
-    snapshot: Snapshot,
-    discovery: Value,
-}
-fn python<T: serde::de::DeserializeOwned>(app: &Path, request: &Value) -> Result<T> {
-    let mut process = Command::new(app.join(".venv/Scripts/python.exe"))
-        .args(["-I", "-B", "-X", "utf8"])
-        .arg(app.join("compat.py"))
-        .current_dir(app)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .creation_flags(0x08000000)
-        .spawn()
-        .context("Could not start the Nanolize compatibility runtime")?;
-    let mut input = process.stdin.take().context("Missing input stream")?;
-    let sent = input.write_all(&serde_json::to_vec(request)?);
-    drop(input);
-    let output = process.wait_with_output()?;
-    ensure!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr).trim()
-    );
-    sent?;
-    serde_json::from_slice(&output.stdout).context("Invalid data from Python")
-}
 fn draft(root: &Path, inventory: &Value) -> Result<Value> {
     let files = inventory.as_object().context("Missing inventory")?;
     ensure!(
@@ -133,17 +109,6 @@ pub fn operate(app: &Path, action: &str, mut data: Value) -> Result<Value> {
         _ => bail!("Unknown action"),
     }
     let root = repository(&data["path"])?;
-    data["path"] = json!(root);
-    data["action"] = json!(action);
-    if action == "plan" {
-        if data["manifest"].is_null() {
-            let evidence: Evidence = python(app, &json!({"path":root,"action":"scan"}))?;
-            data["manifest"] = draft(&root, &evidence.discovery["inventory"])?;
-        }
-        let mut result: Value = python(app, &data)?;
-        result["manifest"] = data["manifest"].take();
-        return Ok(result);
-    }
     let limit = match data.get("limit") {
         None => 100,
         Some(v) => v
@@ -151,10 +116,27 @@ pub fn operate(app: &Path, action: &str, mut data: Value) -> Result<Value> {
             .filter(|n| (1..=100).contains(n))
             .context("limit must be between 1 and 100")? as usize,
     };
-    let evidence: Evidence = python(app, &data)?;
-    let report = inspect(&evidence.snapshot, limit);
+    let scope = data
+        .get("scope")
+        .map_or(Some("."), Value::as_str)
+        .context("Expected a scope path")?;
+    ensure!(
+        scope == "." || action == "inspect",
+        "Scope is supported only for inspection"
+    );
+    let repo = snapshot::read(&root, scope)?;
+    if action == "plan" {
+        let map = if data["manifest"].is_null() {
+            draft(&root, &repo.inventory())?
+        } else {
+            data["manifest"].take()
+        };
+        let html = crate::planner::render(&repo, &map)?;
+        return Ok(json!({"manifest":map,"html":html}));
+    }
+    let report = inspect(&repo.snapshot()?, limit);
     if action == "inspect" {
         return Ok(report);
     }
-    Ok(json!({"inspection":report,"discovery":evidence.discovery}))
+    Ok(json!({"inspection":report,"discovery":discovery::discover(&repo)}))
 }

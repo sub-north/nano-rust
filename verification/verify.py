@@ -5,7 +5,9 @@ import json, hashlib, subprocess, sys
 
 here = Path(__file__).resolve().parent
 app = here.parent
-exe = app.parent / "Nanolize.exe"
+exe = Path(sys.argv[1]).resolve() if len(sys.argv)>1 else app / "rust/target/release/nanolize-desktop.exe"
+output = Path(sys.argv[2]).resolve() if len(sys.argv)>2 else app / "rust/target/verification"
+output.mkdir(parents=True,exist_ok=True)
 engine = app / "upstream/src/nanolize"
 sys.path.insert(0, str(engine.parent))
 from nanolize.analysis import inspect_repository
@@ -59,11 +61,26 @@ def planner(label,root,manifest):
 def check():
     example = app / "upstream/examples/capability_project"
     stats, discovery = scan("Nanolize",engine)
-    (here/"self-inspection.json").write_text(json.dumps(stats,indent=2),encoding="utf-8")
+    (output/"self-inspection.json").write_text(json.dumps(stats,indent=2),encoding="utf-8")
     original = planner("Nanolize",engine,json.loads((here/"self-map.json").read_text()))
-    saved_plan = here / "self-plan.html"
-    if saved_plan.is_file():
-        compare("Saved self-plan", original, saved_plan.read_text(encoding="utf-8"))
+    # Compare the file exported from the native renderer with the Python reference.
+    saved_plan = output / "self-plan.html"
+    saved_plan.write_bytes(rust("plan",engine,manifest=json.loads((here/"self-map.json").read_text()))["html"].encode())
+    compare("Saved self-plan",original,saved_plan.read_text(encoding="utf-8"))
+    with TemporaryDirectory() as folder:
+        root = Path(folder).resolve()
+        (root/"package.json").write_text('{"name":"demo"}')
+        (root/"lib.ts").write_text("export const value=1; export type Thing=string;\n")
+        (root/"app.ts").write_text(
+            'import { value as val, type Thing } from "./lib.js";\n'
+            'import type { Thing } from "./lib";\n'
+            'import util from "node:util";\n'
+            'import "./style.css";\nexport * from "./lib";\n'
+            'const a = require("./misc");\nconst b = import("./lib");\n')
+        (root/"other.js").write_text(
+            'import * as cool from "./lib";\nexport {value as foo} from "./lib";\n'
+            'function doIt() { return import("./lib"); }\nconst a = require(name);\n')
+        scan("Node static, type-only and dynamic imports",root)
     scan("Word counter",example)
     planner("Word counter",example,json.loads((example/"capabilities.json").read_text()))
     generated = rust("plan",example)
@@ -110,6 +127,5 @@ def check():
 
 if __name__=="__main__":
     report=check()
-    (here/"results.json").write_text(json.dumps(report,indent=2),encoding="utf-8")
+    (output/"results.json").write_text(json.dumps(report,indent=2),encoding="utf-8")
     print(report["passed"],"checks passed")
-

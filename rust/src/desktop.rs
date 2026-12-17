@@ -126,7 +126,7 @@ fn focus(pid_file: &FsPath) -> bool {
     else {
         return false;
     };
-    let title: Vec<u16> = "Nanolize — Repository workspace\0".encode_utf16().collect();
+    let title: Vec<u16> = "Nanolize — Native Rust test\0".encode_utf16().collect();
     // SAFETY: title is a live nul-terminated UTF-16 string. Check window ownership
     // before using the borrowed HWND, and never take ownership of the window.
     unsafe {
@@ -191,7 +191,7 @@ pub async fn run(test_server: bool) -> Result<()> {
         .with_state(shared.clone());
     let url = format!("http://{}/#{}", shared.host, shared.token);
     let local = PathBuf::from(std::env::var_os("LOCALAPPDATA").context("Missing Local AppData")?);
-    let profile = local.join("Nanolize-Helium");
+    let profile = local.join("Nanolize-Native-Test");
     let _guard;
     let mut browser = None;
     if test_server {
@@ -213,7 +213,7 @@ pub async fn run(test_server: bool) -> Result<()> {
                 "--no-default-browser-check",
                 "--disable-background-mode",
                 "--window-size=1240,860",
-                "--class=Nanolize",
+                "--class=NanolizeNative",
             ])
             .arg(format!("--app={url}"))
             .spawn()

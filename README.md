@@ -1,23 +1,31 @@
-# Nanolize Desktop
+# Nano Rust · native test branch
 
-A Windows app built on [NVlabs Nanolize](https://github.com/NVlabs/nanolize) with the original interactive viewer. Rust handles the desktop host and core inspection. Python supplies source parsing, discovery, and planning.
+The desktop app scans repositories, discovers source evidence, builds capability plans and renders the original [NVlabs Nanolize](https://github.com/NVlabs/nanolize) viewer without a Python installation. This branch uses a separate Helium profile and window title so it can run alongside the hybrid app.
 
-![Rust-backed build vs Python original](verification/nanolize-benchmark.png)
+## Build and run on Windows
 
-The hybrid app scanned Nanolize itself in 5.83 s versus 10.45 s for the Python original, with matching scan JSON. The benchmark includes child processes. See [raw measurements](verification/nanolize-benchmark.json) and [verification details](verification/README.md).
-
-## Build on Windows
-
-Install Rust with the MSVC toolchain and Windows SDK, Python 3.11 or later, and uv. The desktop launcher currently expects Helium at `%LOCALAPPDATA%\imput\Helium\Application\chrome.exe`.
-
-Clone into a folder named `Nanolize`, then run these commands from that folder. The executable looks for the `Nanolize` folder beside it.
+Use Rust with the MSVC toolchain, Visual Studio C++ build tools and Windows SDK. The window uses Helium installed under Local AppData. Git is optional for scanning and supplies the commit ID when available.
 
 ```powershell
-uv venv .venv --python python --no-project
-uv pip install --python .venv/Scripts/python.exe ./upstream
 cargo build --release --locked --manifest-path rust/Cargo.toml
-Copy-Item rust/target/release/nanolize-desktop.exe ../Nanolize.exe
-& ../Nanolize.exe
+& .\rust\target\release\nanolize-desktop.exe
 ```
 
-Upstream code and original viewer are vendored under `upstream/`. See the [Apache-2.0 license](LICENSE).
+Run from the checkout to use **Analyze Nanolize** and **Open example**. These actions read the vendored source and sample as data. For a relocated build, keep the repository folder named `Nanolize` beside the executable to retain these actions. The original HTML, scripts, fonts and styles are embedded at compile time.
+
+**Choose folder** inspects a local directory. **Open planner** creates a draft from the source paths. **Load map** accepts a schema 1 JSON map. The viewer exports decisions without executing any check or editing the repository.
+
+## Native code
+
+| Module | Responsibility |
+| --- | --- |
+| `snapshot.rs` | File boundaries, input decoding, classification, SHA-256 and limits |
+| `syntax.rs` | RustPython AST parsing, nested definitions, complexity and normalized bodies |
+| `analysis.rs` | Candidate ranking, duplicate grouping and import cycles |
+| `discovery.rs`, `node.rs` | Static evidence, Python import targets, TOML entry points and JS/TS import syntax |
+| `planner.rs`, `viewer.rs` | Schema 1 plans, cl100k token budgets, scope data and safe HTML assembly |
+| `engine.rs`, `desktop.rs` | Local API, folder picker, session lifetime and single-instance app window |
+
+The upstream Python package remains available as a test oracle and a scan target. The desktop executable has no Python bridge. See [verification](verification/README.md) for commands, results and coverage limits. The older benchmark files describe the hybrid build only.
+
+[Apache 2.0 license](LICENSE)
