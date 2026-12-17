@@ -14,7 +14,8 @@ def main():
     args=p.parse_args()
     repo=args.repo.resolve()
     sys.path.insert(0,str(repo/"upstream/src"))
-    from nanolize.capabilities import _validated_plan, carried_paths, plan_capabilities
+    from nanolize.capabilities import carried_paths, plan_capabilities
+    from nanolize.knowledge import _validated_plan
     from nanolize.code_size import TOKENIZER, BINARY_ASSETS, DOCUMENT_NAMES, DOCUMENT_SUFFIXES, FREE_CATEGORIES
     from nanolize.ecosystems import ECOSYSTEMS
     from nanolize.records import canonical
