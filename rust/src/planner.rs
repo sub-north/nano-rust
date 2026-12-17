@@ -296,7 +296,7 @@ fn edges(repo: &Repo, inventory: &Value) -> (Value, Value) {
     }
     (json!(links), scopes)
 }
-pub fn render(repo: &Repo, raw: &Value) -> Result<String> {
+pub fn plan(repo: &Repo, raw: &Value, scope_mode: &str) -> Result<Value> {
     let manifest = normalize(raw)?;
     let mut canonical = manifest.clone();
     canonical.sort_all_objects();
@@ -308,6 +308,39 @@ pub fn render(repo: &Repo, raw: &Value) -> Result<String> {
         .iter()
         .map(|n| (n["id"].as_str().unwrap(), n["parent"].as_str()))
         .collect();
+    let mut kept_ids: BTreeSet<&str> = BTreeSet::new();
+    if scope_mode == "all" {
+        for node in nodes {
+            kept_ids.insert(node["id"].as_str().unwrap());
+        }
+    } else {
+        for node in nodes {
+            if node["required"] == true {
+                kept_ids.insert(node["id"].as_str().unwrap());
+            }
+        }
+        loop {
+            let mut changed = false;
+            for node in nodes {
+                let id = node["id"].as_str().unwrap();
+                if kept_ids.contains(id) {
+                    if let Some(parent) = node["parent"].as_str() {
+                        if kept_ids.insert(parent) {
+                            changed = true;
+                        }
+                    }
+                    for dep in strings(node, "depends_on")? {
+                        if kept_ids.insert(dep) {
+                            changed = true;
+                        }
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+    }
     let mut all: Vec<_> = files.keys().collect();
     all.sort();
     let mut protected: BTreeSet<_> = all.iter().copied().collect();
@@ -365,7 +398,17 @@ pub fn render(repo: &Repo, raw: &Value) -> Result<String> {
         );
         caps.push(cap);
     }
-    let kept: Vec<_> = parents.keys().collect();
+    let all_ids: BTreeSet<&str> = nodes.iter().map(|n| n["id"].as_str().unwrap()).collect();
+    let kept: Vec<&str> = all_ids
+        .iter()
+        .copied()
+        .filter(|id| kept_ids.contains(id))
+        .collect();
+    let excluded: Vec<&str> = all_ids
+        .iter()
+        .copied()
+        .filter(|id| !kept_ids.contains(id))
+        .collect();
     let config: Vec<_> = size["inventory"]
         .as_object()
         .unwrap()
@@ -381,22 +424,69 @@ pub fn render(repo: &Repo, raw: &Value) -> Result<String> {
     let total = size["total_tokens"].as_u64().unwrap();
     let source = &size["source_tokens"];
     let cfg = &size["configuration_tokens"];
-    let step = json!({"kept":kept,"removed":[],"retained_files":all,"source_lines":lines,"source_files":count,"retained_percent":100.0,
-        "removed_now":[],"reason":WORDS["selection_reason"],"source_tokens":source,"configuration_tokens":cfg,"total_tokens":total,"source_retained_percent":100.0});
+    let cfg_u64 = cfg.as_u64().unwrap();
+    let kept_files: BTreeSet<String> = caps
+        .iter()
+        .filter(|c| kept_ids.contains(c["id"].as_str().unwrap()))
+        .flat_map(|c| {
+            c["files"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_str().unwrap().to_owned())
+        })
+        .collect();
+    let kept_files: Vec<String> = kept_files.into_iter().collect();
+    let kept_file_count = kept_files.len();
+    let kept_lines: u64 = kept_files
+        .iter()
+        .map(|f| inventory[f.as_str()]["lines"].as_u64().unwrap())
+        .sum();
+    let kept_source: u64 = kept_files
+        .iter()
+        .map(|f| size["inventory"][f.as_str()]["tokens"].as_u64().unwrap())
+        .sum();
+    let kept_total = kept_source + cfg_u64;
+    let retained_percent = kept_total as f64 * 100.0 / total as f64;
+    let source_retained_percent = if lines > 0 {
+        kept_lines as f64 * 100.0 / lines as f64
+    } else {
+        100.0
+    };
+    let step = json!({"kept":kept,"removed":excluded,"retained_files":kept_files,"source_lines":kept_lines,"source_files":kept_file_count,
+        "retained_percent":retained_percent,"removed_now":excluded,"reason":WORDS["selection_reason"],"source_tokens":kept_source,
+        "configuration_tokens":cfg,"total_tokens":kept_total,"source_retained_percent":source_retained_percent});
     let mut selected = step.clone();
     selected["step"] = json!(0);
+    let mut retained_checks = vec![];
+    let mut retired_checks = vec![];
+    let mut adaptation_checks = vec![];
+    for check in checks {
+        let targets = check["capabilities"].as_array().unwrap();
+        let inside = targets
+            .iter()
+            .filter(|t| t.as_str().is_some_and(|s| kept_ids.contains(s)))
+            .count();
+        if inside == targets.len() && inside > 0 {
+            retained_checks.push(check.clone());
+        } else if inside == 0 {
+            retired_checks.push(check.clone());
+        } else {
+            adaptation_checks.push(check.clone());
+        }
+    }
     let (imports, scopes) = edges(repo, &inventory);
     let plan = json!({
         "schema_version":1,"operation":"capability_plan","status":"rewrite_planned","mode":"rewrite","name":manifest["name"],"goal":manifest["goal"],
         "root":repo.root,"git_head":repo.head,"complete":repo.warnings.is_empty(),"warnings":repo.warnings,"manifest":manifest,"manifest_sha256":digest,
         "inventory":inventory,"capabilities":caps,"baseline":{"source_files":count,"source_lines":lines,"source_tokens":source,
         "configuration_tokens":cfg,"total_tokens":total,"tokenizer":WORDS["tokenizer"],"metric":"tokens","complete":size["complete"]},
-        "protected_files":protected,"retain_percent":50,"locked":[],"excluded":[],"steps":[step],"selection":selected,
-        "minimum":{"source_lines":lines,"retained_percent":100.0,"kept":kept,"source_tokens":source,"configuration_tokens":cfg,"total_tokens":total,"source_retained_percent":100.0},
-        "checks":{"retained":checks,"retired":[],"needs_adaptation":[]},"unverified_capabilities":unverified,"limitations":WORDS["plan_limits"],
-        "source_budget":{"kind":"rewrite_target","target_percent":50,"target_lines":lines as f64/2.0,"actual_lines":null,"metric":"tokens","tokenizer":WORDS["tokenizer"],
+        "protected_files":protected,"retain_percent":50.0,"locked":[],"excluded":excluded,"steps":[step],"selection":selected,
+        "minimum":{"source_lines":kept_lines,"retained_percent":retained_percent,"kept":kept,"source_tokens":kept_source,"configuration_tokens":cfg,"total_tokens":kept_total,"source_retained_percent":source_retained_percent},
+        "checks":{"retained":retained_checks,"retired":retired_checks,"needs_adaptation":adaptation_checks},"unverified_capabilities":unverified,"limitations":WORDS["plan_limits"],
+        "source_budget":{"kind":"rewrite_target","target_percent":50.0,"target_lines":lines as f64/2.0,"actual_lines":null,"metric":"tokens","tokenizer":WORDS["tokenizer"],
         "baseline_tokens":total,"target_tokens":total/2,"estimate_only":true,"policy":"advisory"},"size_measurement":size,"protected_configuration_files":config,"scope_policy":"explicit",
         "file_imports":imports,"scopes":scopes,"operation_contract_digest":WORDS["operation_contract_digest"]
     });
-    crate::viewer::html(plan)
+    Ok(plan)
 }

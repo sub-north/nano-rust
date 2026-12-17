@@ -5,7 +5,7 @@ use serde_json::{Value, json, ser::Formatter};
 use std::io::{self, Write};
 macro_rules! asset {
     ($file:literal) => {
-        include_str!(concat!("../../upstream/src/nanolize/assets/", $file))
+        include_str!(concat!("../assets/", $file))
     };
 }
 struct Spaced;
