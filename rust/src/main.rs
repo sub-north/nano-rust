@@ -87,7 +87,7 @@ fn inspect(args: &[String]) -> Result<()> {
             .ok()
             .filter(|n| (1..=100).contains(n))
             .context("limit must be between 1 and 100")?,
-        None => 100,
+        None => 20,
     };
     let repo = snapshot::read(&root, &scope)?;
     let report = analysis::inspect(&repo.snapshot()?, limit);

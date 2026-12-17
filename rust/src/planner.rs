@@ -370,7 +370,8 @@ pub fn plan(repo: &Repo, raw: &Value, scope_mode: &str) -> Result<Value> {
             }
             ensure!(found, "Path does not match source files: {path}");
         }
-        if !selected.is_empty()
+        if kept_ids.contains(id)
+            && !selected.is_empty()
             && !checks.iter().any(|c| {
                 c["capabilities"]
                     .as_array()
