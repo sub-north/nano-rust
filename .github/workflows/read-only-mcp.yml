@@ -46,7 +46,7 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install Pillow==11.3.0
       - run: python verification/mcp/record.py dependencies python -m pip install mcp==2.3.0 tiktoken==0.12.0
-      - run: python verification/mcp/record.py cli-default-check cargo check --locked --no-default-features --manifest-path rust/Cargo.toml
+      - run: python verification/mcp/record.py cli-default-check python verification/mcp/linux_feature_off.py
       - run: python verification/mcp/record.py cli-opt-in-build cargo build --locked --release --manifest-path rust/Cargo.toml --features native-knowledge-cli
       - run: python verification/mcp/record.py upstream-knowledge-fixtures python -B -X utf8 verification/make_knowledge_contract_cases.py --repo . --output target/knowledge-cli-oracle.json
       - run: python verification/mcp/record.py knowledge-cli python -B -X utf8 verification/check_knowledge_cli.py --oracle target/knowledge-cli-oracle.json --exe rust/target/release/sub-nano-rust
