@@ -1,0 +1,46 @@
+{
+  "about": "The tables of the rule that finds device kernel code (keep_rule.py; the entry option carry=auto). Data, so that a library is added without touching the program: a library is a kernel compiler when its decorator hands the function's body to a compiler, with the reason beside it. General tracers and JITs of ordinary array programs are left out on purpose (torch.jit.script, torch.compile, jax.jit, tf.function): the decorated function is ordinary framework code that also runs without the decorator.",
+  "device_suffixes": [".cu", ".cuh", ".metal", ".cl", ".ocl"],
+  "compiled_suffixes": [".c", ".h", ".cc", ".cxx", ".hxx", ".cpp", ".hpp", ".cu", ".cuh", ".metal", ".rs", ".go",
+                        ".pyx", ".pxd", ".pxi", ".f", ".f90", ".f95", ".cl", ".ocl", ".glsl", ".hlsl", ".wgsl",
+                        ".s", ".asm", ".ispc", ".inc", ".inl", ".ipp", ".tpp", ".mm"],
+  "build_files": ["setup.py", "build.py", "conanfile.py"],
+  "device_targets": ["cuda", "gpu", "roc"],
+  "kernel_compilers": {
+    "numba": {"names": ["jit", "njit", "vectorize", "guvectorize", "stencil", "cfunc", "generated_jit", "jitclass"],
+              "why": "compiles the function's body with LLVM (numba.cuda.jit: to a CUDA kernel)"},
+    "cupyx": {"names": ["rawkernel"], "why": "cupyx.jit.rawkernel compiles the function's body to a CUDA kernel"},
+    "taichi": {"names": ["kernel", "func"], "why": "compiles the body to a parallel kernel for a device"},
+    "warp": {"names": ["kernel", "func"], "why": "compiles the body to C++/CUDA kernels"},
+    "triton": {"names": ["jit"], "why": "the Triton language: the body is compiled to a GPU kernel"},
+    "tilelang": {"names": ["prim_func", "macro", "jit"], "why": "the TileLang kernel DSL: the body is compiled to a GPU kernel"},
+    "tvm": {"names": ["prim_func", "macro", "ir_module"], "why": "TVMScript: the body is parsed into tensor IR and compiled"},
+    "cython": {"names": ["cfunc", "ccall", "cclass"], "why": "Cython's pure Python mode: the definition is compiled to C"},
+    "dace": {"names": ["program"], "why": "the body is parsed into a dataflow graph and compiled"},
+    "pykokkos": {"names": ["workunit", "functor", "workload"], "why": "the body is translated to C++ Kokkos"},
+    "hidet": {"names": ["script", "script_module"], "why": "Hidet script: the body is compiled to a kernel"}
+  },
+  "kernel_constructors": {
+    "cupy": {"names": ["RawKernel", "RawModule", "ElementwiseKernel", "ReductionKernel"], "why": "CUDA source compiled by CuPy"},
+    "pycuda": {"names": ["SourceModule", "ElementwiseKernel", "ReductionKernel", "DynamicSourceModule"], "why": "CUDA source compiled by PyCUDA"},
+    "pyopencl": {"names": ["Program", "ElementwiseKernel", "ReductionKernel"], "why": "OpenCL source compiled by PyOpenCL"},
+    "mlx": {"names": ["metal_kernel"], "why": "Metal source compiled by MLX"},
+    "torch": {"names": ["load_inline"], "why": "C++/CUDA source compiled by torch.utils.cpp_extension"},
+    "cffi": {"names": ["set_source", "verify"], "why": "C source compiled by cffi"},
+    "cppyy": {"names": ["cppdef"], "why": "C++ source compiled by cppyy"},
+    "numba": {"names": ["declare_device"], "why": "a device function declared for numba.cuda"}
+  },
+  "project_files": {
+    "node": "a Node project's own manifest, lock file, version file and the configuration of its compiler and test runner: its package manager, compiler and test runner read them as they are, no check tests what they say, and written again from a description they would be another project's dependencies"
+  },
+  "processor_compilers": ["numba", "cython"],
+  "processor_constructors": ["torch", "cffi", "cppyy"],
+  "processor_languages": ["C/C++"],
+  "source_marks": [["__global__", "CUDA"], ["__device__", "CUDA"], ["__kernel", "OpenCL"], ["extern \"C\"", "C/C++"],
+                   ["#include", "C/C++"], ["#pragma", "C/C++"], ["kernel void", "Metal/OpenCL"],
+                   ["gl_Position", "GLSL"], ["#version ", "GLSL"], ["@compute", "WGSL"], ["@fragment", "WGSL"]],
+  "never_a_hint": ["pytest", "functools", "dataclasses", "typing", "typing_extensions", "abc", "contextlib", "click",
+                   "property", "staticmethod", "classmethod", "torch", "jax", "tensorflow", "attr", "attrs", "pydantic",
+                   "flask", "fastapi", "django", "numpy", "unittest", "mock", "enum", "overrides", "deprecated",
+                   "builtins", "warnings", "atexit", "typeguard", "beartype", "hydra", "gin", "absl", "ray", "wandb"]
+}

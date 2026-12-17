@@ -1,0 +1,17 @@
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.nanolize/
+.nanolize-*/
+# Historical private state remains excluded during migration.
+.lma/
+build/
+dist/
+.env
+.env.*
+
+# Local analysis output and caches: Graphify's of earlier versions, an index of codegraph's own
+graphify-out/
+.codegraph/

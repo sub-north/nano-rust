@@ -1,0 +1,28 @@
+{
+  "name": "nanolize",
+  "version": "1.0",
+  "description": "Plan capability trees and source budgets, then simplify retained behavior with frozen verification.",
+  "author": {
+    "name": "nanolize contributors"
+  },
+  "repository": "https://github.com/NVlabs/nanolize",
+  "skills": "./skills",
+  "mcpServers": "./.codex-plugin/mcp.json",
+  "interface": {
+    "displayName": "nanolize",
+    "shortDescription": "Simplify a repository with frozen behavior evidence",
+    "longDescription": "Map a repository's capabilities, choose a scope, and let a fresh runner rewrite it against frozen original checks, reading the original's source of what it works on but never its tests. A local six-stage page shows live progress from discovery to the delivered report.",
+    "developerName": "nanolize contributors",
+    "category": "Developer Tools",
+    "capabilities": [
+      "Local",
+      "Interactive"
+    ],
+    "websiteURL": "https://github.com/NVlabs/nanolize",
+    "defaultPrompt": [
+      "$nanolize .",
+      "Use $nanolize-run to simplify this repository and open the live progress page.",
+      "Use $simplify-code to plan this repository's capability tree."
+    ]
+  }
+}

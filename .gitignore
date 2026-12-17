@@ -1,0 +1,9 @@
+.venv/
+target/
+__pycache__/
+*.py[cod]
+.env
+.env.*
+*.exe
+/verification/self-plan.html
+/verification/self-inspection.json

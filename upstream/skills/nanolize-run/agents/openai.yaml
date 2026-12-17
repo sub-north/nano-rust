@@ -1,0 +1,4 @@
+interface:
+  display_name: "nanolize Run"
+  short_description: "Run nanolize end to end with a live six-stage page"
+  default_prompt: "Use $nanolize-run to simplify this repository and open the live progress page."

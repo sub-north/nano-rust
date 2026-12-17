@@ -1,0 +1,338 @@
+{
+  "about": "How benchmark code of other languages than Python is written, and how a project's build names it, for the finder of performance claims (performance_discovery.py; Python's forms are parsed there and are not in this table). No language is parsed: a file is read line by line, and only where it holds one of an idiom's needles. languages: the source files the finder opens, by the suffix of their names (lower case, with the dot); the names are those of languages.json where a language is in both. results: what the finder takes for data in a directory named for measuring, and not for benchmark code. idioms: one entry a way of writing. name: what a candidate's field idiom says. kind: benchmark (the default) or automation. languages: the languages whose files it stands in; or files, for files that are no language's source: names (whole file names, lower case) and suffixes. needles: byte strings of which the file holds one at least (as they are, letter case included). beside: byte strings of which the file holds one too (a suite is one of benchmark.js only in a file that speaks of benchmarks). pattern: a regular expression that is searched in each line; {measures} in it stands for the finder's own words for measuring (bench, and perf where no other word starts with it), and a group named word is what {word} in the reason says, in lower case. task: the numbers of the groups of which the first that matched is the task's name. below: a regular expression with a group named task, searched in what follows the match on its line and then in the next lines, where the pattern itself gives no name (the function under an annotation). reach: how many lines below are searched (four where none is said); the search also ends at a line that the idiom's own pattern matches. until: a regular expression of a line that ends the search (the next table of a Cargo file). within: two expressions, and only the lines from one that the first matches (what follows the match) to one that the second matches are read (the scripts of a package.json). members: the names of members of a JSON file's top object whose own members are read where the file parses, whatever its layout, each as a line \"name\": \"command\" that the pattern is searched in (the scripts of a package.json); within is then asked only where the file does not parse. most: how many lines of one file are listed at most; the reason then says how many there are. runner: false for what a benchmark runner does not collect, so that such code in a test file is said to be in a test file (a function by its name, a program's mode); true where it is left out.",
+  "languages": {
+    "python": [".py"],
+    "cpp": [".c", ".cc", ".cpp", ".cxx", ".c++", ".cu", ".h", ".hh", ".hpp", ".hxx", ".h++", ".inl", ".ipp", ".tcc", ".cuh"],
+    "rust": [".rs"],
+    "go": [".go"],
+    "java": [".java"],
+    "kotlin": [".kt"],
+    "csharp": [".cs"],
+    "node": [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"],
+    "shell": [".sh", ".bash"]
+  },
+  "results": {
+    "suffixes": [".html", ".csv", ".json"],
+    "configuration": ["asv.conf.json", "package.json", "package-lock.json", "deno.json", "tsconfig.json", "jsconfig.json"]
+  },
+  "idioms": [
+    {
+      "name": "google-benchmark",
+      "languages": ["cpp"],
+      "needles": ["BENCHMARK", "RegisterBenchmark"],
+      "pattern": "^(?!.*\\\\\\s*$)\\s*BENCHMARK(?:_TEMPLATE\\d?)?(?:_DEFINE|_REGISTER|_METHOD|_INSTANTIATE)?_F\\s*\\(\\s*(\\w+\\s*,\\s*\\w+)|^(?!.*\\\\\\s*$)\\s*BENCHMARK(?:_TEMPLATE\\d?(?:_CAPTURE)?|_CAPTURE|_NAMED|_RANGE2?|_WITH_ARG2?|_WITH_UNIT|_RELATIVE|_PARAM|_NAMED_PARAM)?\\s*\\(\\s*\\(?\\s*([A-Za-z_][\\w:]*)|\\bRegisterBenchmark\\s*\\(\\s*(?:\"((?:[^\"\\\\]|\\\\.)*)\"|$|[A-Za-z_][^\\s\"(),]*(?:\\([^()]*\\))?\\s*,)",
+      "task": [1, 2, 3],
+      "below": "^\\s*\"(?P<task>(?:[^\"\\\\]|\\\\.)*)\"",
+      "reach": 1,
+      "reason": "a benchmark registered with BENCHMARK or RegisterBenchmark (Google Benchmark's forms)"
+    },
+    {
+      "name": "google-benchmark-main",
+      "languages": ["cpp"],
+      "needles": ["BENCHMARK_MAIN"],
+      "pattern": "^\\s*BENCHMARK_MAIN\\s*\\(",
+      "reason": "the main function of Google Benchmark (BENCHMARK_MAIN)"
+    },
+    {
+      "name": "catch2-benchmark",
+      "languages": ["cpp"],
+      "needles": ["BENCHMARK"],
+      "pattern": "^\\s*BENCHMARK(?:_ADVANCED)?\\s*\\(\\s*\"((?:[^\"\\\\]|\\\\.)*)\"",
+      "task": [1],
+      "reason": "a benchmark of Catch2 (BENCHMARK with a name in quotes)"
+    },
+    {
+      "name": "nanobench-include",
+      "languages": ["cpp"],
+      "needles": ["nanobench"],
+      "pattern": "^\\s*#\\s*include\\s*[<\"][^>\"]*nanobench\\.h[>\"]",
+      "reason": "nanobench is included"
+    },
+    {
+      "name": "nanobench",
+      "languages": ["cpp"],
+      "needles": ["nanobench"],
+      "pattern": "\\.run\\(\\s*(?:\"((?:[^\"\\\\]|\\\\.)*)\"\\s*[,+]|[A-Za-z_]\\w*\\s*,\\s*\\[|$)",
+      "task": [1],
+      "below": "^\\s*\"(?P<task>(?:[^\"\\\\]|\\\\.)*)\"\\s*[,+]",
+      "reach": 1,
+      "reason": "a run of nanobench with its name"
+    },
+    {
+      "name": "benchmark-macro",
+      "languages": ["cpp"],
+      "needles": ["BENCHMARK_"],
+      "pattern": "^BENCHMARK_[A-Z0-9_]+\\s*\\(\\s*[A-Za-z_][^;]*\\)\\s*;",
+      "reason": "a benchmark registered through a macro of the project's own (its name starts with BENCHMARK_)"
+    },
+    {
+      "name": "qt-benchmark",
+      "languages": ["cpp"],
+      "needles": ["QBENCHMARK"],
+      "pattern": "^\\s*QBENCHMARK(?:_ONCE)?\\b",
+      "reason": "a benchmark of Qt Test (QBENCHMARK)"
+    },
+    {
+      "name": "function-name",
+      "languages": ["cpp"],
+      "needles": ["bench"],
+      "pattern": "^\\s*(?!(?:return|else|case|throw|new|delete|goto|co_return|co_yield|co_await|typedef|using)\\b)(?:[A-Za-z_][\\w:<>,\\[\\]]*[\\s*&]+)+(bench(?:mark)?(?:_\\w*)?)\\s*\\((?!.*;\\s*$)",
+      "task": [1],
+      "reason": "a function named bench* (a timing loop of the project's own, as far as its name says)",
+      "runner": false
+    },
+    {
+      "name": "program-mode",
+      "languages": ["cpp"],
+      "needles": ["bench", "Bench", "BENCH", "\"perf", "-perf", " perf ", " perf-", " perf_", " perf=", " perf\\"],
+      "pattern": "\"\\s*((?:--?)?(?:perf|bench|benchmark)(?:[-_=][\\w<>=-]+)?)(?:\\s{2,}|\\\\t\\s*)[\\w(\\[<]|\"\\s*(-[A-Za-z0-9]#?)(?:\\s*:\\s*|\\s{2,}|\\\\t\\s*)(?i:(?:(?:run|perform)\\s+)?bench)|\\[\\s*\"?(--?(?:perf|bench|benchmark)[\\w=<>-]*)\"?\\s*\\]|(?:\\b_?strn?(?:case|i)?cmp|(?i:starts_?with))\\s*\\([^()\"]*\"(-{0,2}(?:perf|bench(?:mark)?s?)(?:[-_]\\w+)*)=?\"|(?:==|!=)\\s*\"(--?(?:perf|bench(?:mark)?s?)(?:[-_]\\w+)*)\"|(?<![)\\s])\\s*(?:==|!=)\\s*\"((?:perf|bench(?:mark)?s?)(?:[-_]\\w+)*)\"|\"(-{0,2}(?:perf|bench(?:mark)?s?)(?:[-_]\\w+)*)\"\\s*(?:==|!=)|\\{\\s*\"((?:perf|bench|benchmark)(?:[-_]\\w+)?)\"\\s*,\\s*(?:no|required|optional)_argument\\b",
+      "task": [1, 2, 3, 4, 5, 6, 7, 8],
+      "reason": "a mode or an option of the program that is named for measuring (this line alone says so: read the program's usage)",
+      "most": 3,
+      "runner": false
+    },
+    {
+      "name": "rust-bench",
+      "languages": ["rust"],
+      "needles": ["#[bench]"],
+      "pattern": "^\\s*#\\[bench\\]",
+      "below": "\\bfn\\s+(?:r#)?(?P<task>\\w+)",
+      "reach": 12,
+      "until": "^\\s*\\}",
+      "reason": "a benchmark of Rust's test crate (#[bench])"
+    },
+    {
+      "name": "criterion-group",
+      "languages": ["rust"],
+      "needles": ["criterion_group!", "criterion_main!"],
+      "pattern": "^\\s*(?:criterion::)?criterion_(?:group|main)!",
+      "reason": "a group of criterion's benchmarks, or their main (criterion_group!, criterion_main!)"
+    },
+    {
+      "name": "criterion",
+      "languages": ["rust"],
+      "needles": ["bench_function", "bench_with_input", "benchmark_group"],
+      "pattern": "\\.bench_(?:function|with_input)\\(\\s*(?:BenchmarkId::\\w+\\(\\s*)?(?:\"((?:[^\"\\\\]|\\\\.)*)\")?|\\.benchmark_group\\(\\s*(?:\"((?:[^\"\\\\]|\\\\.)*)\")?",
+      "task": [1, 2],
+      "reason": "a benchmark of criterion (bench_function, bench_with_input, benchmark_group), with its name where it is written there"
+    },
+    {
+      "name": "divan",
+      "languages": ["rust"],
+      "needles": ["divan::bench"],
+      "pattern": "^\\s*#\\[divan::bench\\b",
+      "below": "\\bfn\\s+(?:r#)?(?P<task>\\w+)",
+      "reach": 12,
+      "until": "^\\s*\\}",
+      "reason": "a benchmark of divan (#[divan::bench])"
+    },
+    {
+      "name": "divan-group",
+      "languages": ["rust"],
+      "needles": ["divan::bench_group"],
+      "pattern": "^\\s*#\\[divan::bench_group\\b",
+      "below": "\\bmod\\s+(?:r#)?(?P<task>\\w+)",
+      "reach": 12,
+      "until": "^\\s*\\}",
+      "reason": "a group of divan's benchmarks (#[divan::bench_group])"
+    },
+    {
+      "name": "divan-main",
+      "languages": ["rust"],
+      "needles": ["divan::main"],
+      "pattern": "^(?!\\s*(?://|/?\\*)).*?\\bdivan::main\\s*\\(",
+      "reason": "the main function of divan's benchmarks (divan::main)"
+    },
+    {
+      "name": "iai-callgrind",
+      "languages": ["rust"],
+      "needles": ["library_benchmark"],
+      "pattern": "^\\s*#\\[(?:iai_callgrind::)?library_benchmark\\b",
+      "below": "\\bfn\\s+(?:r#)?(?P<task>\\w+)",
+      "reach": 12,
+      "until": "^\\s*\\}",
+      "reason": "a benchmark of iai-callgrind (#[library_benchmark])"
+    },
+    {
+      "name": "go-benchmark",
+      "languages": ["go"],
+      "needles": ["testing.B"],
+      "pattern": "^func\\s+(Benchmark\\w*)\\s*\\(\\s*\\w+\\s+\\*testing\\.B\\s*\\)",
+      "task": [1],
+      "reason": "a benchmark function of Go's testing package (func BenchmarkXxx(b *testing.B))"
+    },
+    {
+      "name": "go-sub-benchmark",
+      "languages": ["go"],
+      "needles": ["testing.B"],
+      "pattern": "\\.Run\\((?:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"\\s*,|(?:[^,]{0,200},){1,8}?)\\s*func\\s*\\(\\s*\\w+\\s+\\*testing\\.B\\s*\\)",
+      "task": [1],
+      "reason": "a sub-benchmark of Go's testing package (b.Run), with its name where it is written there"
+    },
+    {
+      "name": "jmh",
+      "languages": ["java", "kotlin"],
+      "needles": ["@Benchmark"],
+      "pattern": "^\\s*@Benchmark\\b(?!\\s+\\w+\\s+\\w+[^(]*$)",
+      "below": "^\\s*(?!@|(?:return|throw|new|yield)\\b)(?:[\\w<>\\[\\],.?]+\\s+)+`?(?P<task>(?<=`)[^`]+(?=`)|\\w+)`?\\s*\\(",
+      "reach": 12,
+      "until": "^\\s*[{}]",
+      "reason": "a benchmark by the annotation @Benchmark (JMH, kotlinx-benchmark)"
+    },
+    {
+      "name": "benchmarkdotnet",
+      "languages": ["csharp"],
+      "needles": ["Benchmark"],
+      "pattern": "^\\s*\\[(?:(?:[^\\]\"]|\"(?:[^\"\\\\]|\\\\.)*\")*,\\s*)?(?:BenchmarkDotNet\\.Attributes\\.)?Benchmark(?:\\s*\\((?:[^()\"]|\"(?:[^\"\\\\]|\\\\.)*\"|\\([^()]*\\))*\\))?\\s*(?:\\]|,(?:[^\\]\"]|\"(?:[^\"\\\\]|\\\\.)*\")*(?:\\]|$))",
+      "below": "^\\s*(?:\\[(?:[^\\]\"]|\"(?:[^\"\\\\]|\\\\.)*\")*\\]\\s*)*(?!\\[|(?:return|await|throw|new|yield)\\b)(?:(?:[\\w<>\\[\\],.?*]+|\\([^()]*\\))\\s+)+(?P<task>\\w+)\\s*(?:<[^<>()]*>\\s*)?\\(",
+      "reach": 12,
+      "until": "^\\s*[{}]",
+      "reason": "a benchmark of BenchmarkDotNet (the attribute [Benchmark])"
+    },
+    {
+      "name": "benchmarkdotnet-run",
+      "languages": ["csharp"],
+      "needles": ["BenchmarkRunner", "BenchmarkSwitcher"],
+      "pattern": "^(?!\\s*(?://|/?\\*)).*?(?:\\bBenchmarkRunner\\.Run(?:Async)?\\s*<\\s*([\\w.]+)\\s*>|\\bBenchmarkRunner\\.Run(?:Async)?\\s*\\(|\\bBenchmarkSwitcher\\s*\\.\\s*From\\w+|\\bnew\\s+BenchmarkSwitcher\\s*\\(|(?:=|\\breturn|\\bawait)\\s*BenchmarkSwitcher\\s*$)",
+      "task": [1],
+      "reason": "what runs the benchmarks of BenchmarkDotNet (BenchmarkRunner, BenchmarkSwitcher)"
+    },
+    {
+      "name": "deno-bench",
+      "languages": ["node"],
+      "needles": ["Deno.bench"],
+      "pattern": "\\bDeno\\.bench\\(\\s*(?:(['\"`])((?:(?!\\1).)*)\\1|(?:async\\s+)?function\\s+(\\w+))?",
+      "task": [2, 3],
+      "below": "(?:^|[{,])\\s*name\\s*:\\s*(['\"`])(?P<task>(?:(?!\\1).)*)\\1",
+      "reach": 6,
+      "until": "^\\s*\\}\\s*\\)",
+      "reason": "a benchmark of Deno (Deno.bench)"
+    },
+    {
+      "name": "js-bench",
+      "languages": ["node"],
+      "needles": ["bench("],
+      "pattern": "^\\s*(?:await\\s+)?(?:\\w+\\.)?bench(?:\\.(?:skip|only|todo|skipIf|runIf)(?:\\([^()]*\\))?)?\\(\\s*(?:(['\"`])((?:(?!\\1).)*)\\1|$|[\\w.$\\[\\]]+\\s*,\\s*(?:async\\b|function\\b|\\(|\\w+\\s*=>))",
+      "task": [2],
+      "below": "^\\s*(['\"`])(?P<task>(?:(?!\\1).)*)\\1",
+      "reach": 1,
+      "reason": "a benchmark by a call of bench (the form of vitest, tinybench and mitata), with its name where it is written there"
+    },
+    {
+      "name": "js-bench-suite",
+      "languages": ["node"],
+      "needles": ["new Bench(", "Benchmark.Suite", "new Suite", "new Benchmark("],
+      "beside": ["new Bench(", "enchmark"],
+      "pattern": "^(?!\\s*(?://|/?\\*)).*?(?:\\bnew\\s+Bench\\s*\\(|\\bnew\\s+(?:Benchmark\\.)?Suite\\b|\\bBenchmark\\.Suite\\s*\\(|\\bnew\\s+Benchmark\\s*\\(\\s*(?:(['\"`])((?:(?!\\1).)*)\\1)?)|^\\s*[})\\]]*[\\w.$]*(?:\\([^()]*\\))?\\.add\\(\\s*(['\"`])((?:(?!\\3).)*)\\3\\s*,",
+      "task": [2, 4],
+      "reason": "a suite of tinybench or of benchmark.js (new Bench, Suite, or a case added to it with a name)"
+    },
+    {
+      "name": "shell-script",
+      "kind": "automation",
+      "languages": ["shell"],
+      "needles": ["bench", "perf", "BENCH", "PERF", "Bench", "Perf", "asv "],
+      "pattern": "(?i)^(?:(?!\\s*[^\\s()]+\\))|(?:[^#]|(?<=\\S)#)*?(?:[;&|`]|(?P<sub>\\$\\()))\\s*(?=[\\w./~\"'$])(?=(?:[^;&|`\"'$]|\\$(?!\\()|\"[^\"]*\"|'[^']*')*?(?:\"[^\"]*?|'[^']*?)?(?:{measures}|\\bjmh\\b|asv\\b))(?:(?:[A-Za-z_]\\w*=(?:\"[^\"]*\"|'[^']*'|[^\\s;&|()`<>\"']*)|\"?\\$(?:\\w+|\\{\\w+\\})\"?|(?:/[\\w./-]*/)?(?:env|exec|time|sudo|nice|timeout|taskset|npx|then|do)(?:\\s+(?:-[^\\s;&|()`<>]*|\\d[^\\s;&|()`<>]*))*|python[\\d.]*\\s+-m)\\s+)*(?:(?:[\\w.~@\"'-]|\\$\\{?|(?<=\\w)\\})*/)*(?P<word>(?=[\\w-]*?{measures})[\\w-]+(?:\\.(?:sh|bash|py|pl|rb|js|mjs|cjs|ts|mts|cts|exe))?|(?:python[\\d.]*|bash|sh|node|deno\\s+run|java)(?:\\s+-[^\\s;&|()`<>]*)*\\s+[\"']?(?=[\\w./~$\\{\\}-]*?{measures})[\\w./~$\\{\\}-]+|(?:cargo(?:\\s+\\+[\\w.-]+)?\\s+bench\\b|go\\s+test\\b(?:\\s+(?!#)[^\\s;&|()`<>]+)*?\\s+--?bench[^\\s;&|()`<>]*|(?:npm|pnpm|yarn|bun)(?:\\s+run(?:-script)?)?(?:\\s+-[^\\s;&|()`<>]*)*\\s+(?!-)(?=[\\w:./-]*?(?:{measures}|\\bjmh\\b))[\\w:./-]+|deno\\s+(?:task\\s+)?(?!-)(?=[\\w:./-]*?(?:{measures}|\\bjmh\\b))[\\w:./-]+|vitest\\s+bench\\b|(?:g?make|ninja|gradlew?)\\b(?:\\s+(?!#)[^\\s;&|()`<>]+)*?\\s+(?!-)(?=[\\w:./-]*?(?:{measures}|\\bjmh\\b))[\\w:./-]+|cmake\\s+--build\\b(?:\\s+(?!#)[^\\s;&|()`<>]+)*?\\s+(?:--target|-t)\\s+(?:(?!#)[^\\s;&|()`<>]+\\s+){0,4}?(?!-)(?=[\\w:./-]*?(?:{measures}|\\bjmh\\b))[\\w:./-]+|py\\.?test\\b(?:\\s+(?!#)[^\\s;&|()`<>]+)*?\\s+--benchmark-(?!skip|disable)[^\\s;&|()`<>]*|asv\\s+(?:run|continuous|dev|profile)\\b))[\"']?(?:(?=$|[\\s;&|<>`])|(?(sub)(?=\\))|(?!)))",
+      "reason": "a shell script starts {word}",
+      "most": 1
+    },
+    {
+      "name": "cmake-target",
+      "kind": "automation",
+      "files": {"names": ["cmakelists.txt"], "suffixes": [".cmake"]},
+      "needles": ["add_executable", "add_custom_target", "ADD_EXECUTABLE", "ADD_CUSTOM_TARGET"],
+      "pattern": "(?i)^\\s*add_(?:executable|custom_target)\\s*\\(\\s*\"?(?:([^\\s()#\"$]*(?P<word>{measures})[^\\s()#\"$]*)|(?=\\S)[^#]*?(?P<other>{measures}))",
+      "task": [1],
+      "reason": "a target of the CMake build names {word}"
+    },
+    {
+      "name": "cmake-test",
+      "kind": "automation",
+      "files": {"names": ["cmakelists.txt"], "suffixes": [".cmake"]},
+      "needles": ["add_test", "ADD_TEST"],
+      "pattern": "(?i)^\\s*add_test\\s*\\(\\s*(?:NAME\\s+)?\"?(?:([^\\s()#\"$]*(?P<word>{measures})[^\\s()#\"$]*)|(?=\\S)[^#]*?(?P<other>{measures}))",
+      "task": [1],
+      "reason": "a test of the CMake build names {word}"
+    },
+    {
+      "name": "cmake-target-name",
+      "kind": "automation",
+      "files": {"names": ["cmakelists.txt"], "suffixes": [".cmake"]},
+      "needles": ["TARGET"],
+      "pattern": "(?i)^\\s*set\\s*\\(\\s*(?=\\w*?TARGET)\\w+\\s+\"?([^\\s()#\"]*(?P<word>{measures})[^\\s()#\"]*)",
+      "task": [1],
+      "reason": "a target's name in the CMake build names {word}"
+    },
+    {
+      "name": "cmake-subdirectory",
+      "kind": "automation",
+      "files": {"names": ["cmakelists.txt"], "suffixes": [".cmake"]},
+      "needles": ["add_subdirectory", "ADD_SUBDIRECTORY"],
+      "pattern": "(?i)^\\s*add_subdirectory\\s*\\(\\s*[^\\s()#]*(?P<word>{measures})",
+      "reason": "a directory of the CMake build names {word}"
+    },
+    {
+      "name": "cmake-option",
+      "kind": "automation",
+      "files": {"names": ["cmakelists.txt"], "suffixes": [".cmake"]},
+      "needles": ["option", "OPTION"],
+      "pattern": "(?i)^\\s*(?:cmake_dependent_)?option\\s*\\(\\s*\\w*(?P<word>{measures})",
+      "reason": "an option of the CMake build names {word}"
+    },
+    {
+      "name": "cmake-test-command",
+      "kind": "automation",
+      "files": {"names": ["cmakelists.txt"], "suffixes": [".cmake"]},
+      "needles": ["bench", "perf", "BENCH", "PERF", "Bench", "Perf"],
+      "pattern": "(?i)^\\s*(?!add_test\\b|set_tests_properties\\b|set_property\\b|(?:end)?(?:function|macro)\\b)(?:(?=\\w*?(?P<word>{measures}))\\w+\\s*\\(|(?=\\w*?test)\\w+\\s*\\([^#]*?(?P<other>{measures}))",
+      "reason": "a command of the CMake build that is named for tests or for measuring names {word}"
+    },
+    {
+      "name": "package-script",
+      "kind": "automation",
+      "files": {"names": ["package.json", "deno.json", "deno.jsonc"]},
+      "needles": ["bench", "perf", "Bench", "Perf", "BENCH", "PERF"],
+      "within": ["\"(?:scripts|tasks)\"\\s*:\\s*\\{", "^\\s*\\}|\\}\\s*,?\\s*$"],
+      "members": ["scripts", "tasks"],
+      "pattern": "(?i)^(?=.*?(?P<word>{measures}))(?!\\s*\"(?:lint|format|fmt|prettier|eslint|docs?|clean|type-?check)(?::[^\"]*)?\"\\s*:)\\s*\"([^\"]+)\"\\s*:",
+      "task": [2],
+      "reason": "a script of the package names {word}"
+    },
+    {
+      "name": "cargo-bench-target",
+      "kind": "automation",
+      "files": {"names": ["cargo.toml"]},
+      "needles": ["[[bench]]"],
+      "pattern": "^\\s*\\[\\[bench\\]\\]",
+      "below": "^\\s*name\\s*=\\s*\"(?P<task>[^\"]+)\"",
+      "reach": 8,
+      "until": "^\\s*\\[",
+      "reason": "a benchmark target of Cargo ([[bench]])"
+    },
+    {
+      "name": "cargo-bench-dependency",
+      "kind": "automation",
+      "files": {"names": ["cargo.toml"]},
+      "needles": ["criterion", "divan", "iai", "bencher"],
+      "pattern": "^\\s*(?P<word>criterion|divan|iai|iai-callgrind|bencher)\\s*=|^\\s*\\[(?:dev-)?dependencies\\.(?P<other>criterion|divan|iai|iai-callgrind|bencher)\\]",
+      "reason": "a benchmark framework among Cargo's dependencies: {word}"
+    },
+    {
+      "name": "gradle-build",
+      "kind": "automation",
+      "files": {"names": ["build.gradle", "build.gradle.kts"]},
+      "needles": ["jmh", "JMH", "Jmh", "bench", "perf", "Bench", "Perf", "BENCH", "PERF"],
+      "pattern": "(?i)^(?!\\s*(?://|/?\\*)).*?(?P<word>(?-i:\\b(?:jmh|Jmh|JMH)(?![a-z]))|{measures})",
+      "reason": "the Gradle build names {word}"
+    },
+    {
+      "name": "maven-build",
+      "kind": "automation",
+      "files": {"names": ["pom.xml"]},
+      "needles": ["jmh", "JMH", "bench", "perf", "Bench", "Perf", "BENCH", "PERF"],
+      "pattern": "(?i)<(?:artifactId>(?=[^<]*?\\bjmh\\b)|(?:module|id|goal|finalName)>(?=[^<]*?(?:\\bjmh\\b|{measures})))(?P<word>[^<]*)<",
+      "reason": "the Maven build names {word}",
+      "most": 1
+    }
+  ]
+}

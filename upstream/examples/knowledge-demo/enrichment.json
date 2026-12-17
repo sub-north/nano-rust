@@ -1,0 +1,128 @@
+{
+  "schema_version": 1,
+  "overview": "Private semantic enrichment for the synthetic text-analysis example. Reviewed statements clarify selected interfaces and behavior; no executed observations or complete specification are claimed.",
+  "source_binding": {},
+  "contracts": [
+    {
+      "id": "global.public-compatibility",
+      "capabilities": [],
+      "kind": "compatibility",
+      "status": "reviewed",
+      "statement": "Preserve the public names, defaults and result types of every retained text workflow. Internal module organization may change only while those selected public interfaces remain available.",
+      "evidence_ids": ["review.fixture"],
+      "details": {
+        "compatibility": ["Removing optional reporting does not change counting or normalization behavior."]
+      }
+    },
+    {
+      "id": "core.word-count-interface",
+      "capabilities": ["core"],
+      "kind": "interface",
+      "status": "reviewed",
+      "statement": "The public core.word_counts entrypoint returns word frequencies filtered by an inclusive minimum count.",
+      "evidence_ids": ["review.fixture"],
+      "details": {
+        "inputs": ["A text value and an optional minimum frequency."],
+        "outputs": ["A mapping from normalized word strings to integer frequencies, ordered by word."],
+        "defaults": ["The minimum frequency defaults to one."],
+        "postconditions": ["A frequency equal to the minimum is retained.", "Empty text produces an empty mapping."],
+        "state_changes": ["Counting does not alter the input text."]
+      }
+    },
+    {
+      "id": "shared.normalized-tokens",
+      "capabilities": ["shared"],
+      "kind": "data",
+      "status": "reviewed",
+      "statement": "The public shared.words entrypoint returns casefolded Unicode word tokens in input order. Tokens contain letters or numbers, exclude underscores, and may contain an internal straight apostrophe between word segments.",
+      "evidence_ids": ["review.fixture"],
+      "details": {
+        "inputs": ["A text value."],
+        "outputs": ["A list of normalized token strings in occurrence order."],
+        "postconditions": ["Repeated words remain repeated tokens.", "Text without word characters produces an empty list."]
+      }
+    },
+    {
+      "id": "core.normalization-consistency",
+      "capabilities": ["core", "shared"],
+      "kind": "invariant",
+      "status": "reviewed",
+      "statement": "Word counts use the same token boundaries and Unicode casefolding as the retained normalization interface.",
+      "evidence_ids": ["review.fixture"],
+      "details": {
+        "postconditions": ["Without frequency filtering, the sum of word frequencies equals the number of normalized tokens."]
+      }
+    },
+    {
+      "id": "core.minimum-example",
+      "capabilities": ["core"],
+      "kind": "example",
+      "status": "reviewed",
+      "statement": "For the text 'Pear pear plum' with a minimum frequency of two, the result contains pear with frequency two and excludes plum.",
+      "evidence_ids": ["review.fixture"],
+      "details": {
+        "preconditions": ["This is a reviewed semantic example, not a captured runtime output or executable oracle."]
+      }
+    },
+    {
+      "id": "report.markdown-interface",
+      "capabilities": ["report"],
+      "kind": "interface",
+      "status": "reviewed",
+      "statement": "The public report.markdown_report entrypoint returns a Markdown summary and ranked frequency table for normalized text.",
+      "evidence_ids": ["review.fixture"],
+      "details": {
+        "inputs": ["A text value, optional report title and optional row limit."],
+        "outputs": ["A Markdown string ending with a newline."],
+        "defaults": ["The title defaults to Word report.", "The row limit defaults to ten."],
+        "postconditions": ["Rows are ordered by descending frequency, with words breaking ties in ascending order.", "Summary totals describe all tokens and unique words, even if the table is truncated.", "Frequency shares are displayed as percentages with one decimal place."]
+      }
+    },
+    {
+      "id": "report.limit-and-empty",
+      "capabilities": ["report"],
+      "kind": "behavior",
+      "status": "reviewed",
+      "statement": "Reporting validates the row limit and distinguishes empty input from a truncated nonempty report.",
+      "evidence_ids": ["review.fixture"],
+      "details": {
+        "errors": ["A negative row limit raises ValueError with the message limit must be nonnegative."],
+        "postconditions": ["No tokens produces the message No words found.", "A truncated nonempty report states the number of additional unique words omitted.", "A zero row limit keeps summary totals and table headings but displays no word rows."]
+      }
+    },
+    {
+      "id": "unknown.input-domain",
+      "capabilities": [],
+      "kind": "unknown",
+      "status": "unknown",
+      "statement": "This enrichment does not establish behavior for non-text inputs, non-integer count or limit arguments, or compatibility across every Unicode database version.",
+      "evidence_ids": [],
+      "details": {}
+    }
+  ],
+  "relations": [
+    {
+      "id": "dependency.count-normalization",
+      "source": "core",
+      "target": "shared",
+      "kind": "required",
+      "status": "reviewed",
+      "evidence_ids": ["review.fixture"]
+    },
+    {
+      "id": "dependency.report-normalization",
+      "source": "report",
+      "target": "shared",
+      "kind": "required",
+      "status": "reviewed",
+      "evidence_ids": ["review.fixture"]
+    }
+  ],
+  "evidence": [
+    {
+      "id": "review.fixture",
+      "kind": "review",
+      "description": "Semantic review of the repository's small synthetic capability_project fixture. The enrichment stores requirements and examples, not original source bodies or runtime verification results."
+    }
+  ]
+}

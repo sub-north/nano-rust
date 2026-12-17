@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "nanolize": {
+      "command": "nanolize",
+      "args": ["plugin-serve", "--expected-version", "1.0"],
+      "env_vars": ["SLURM_CONF", "SLURM_CONF_SERVER"],
+      "startup_timeout_sec": 30
+    }
+  }
+}

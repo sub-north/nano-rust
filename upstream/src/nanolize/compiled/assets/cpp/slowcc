@@ -1,0 +1,394 @@
+#!/usr/bin/env python3
+# Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""slowcc: the verifier's compiler launcher.
+
+    <python> slowcc [--slow] [--knock] <compiler> <its arguments ...>
+
+It starts the compiler it is given, with the same arguments. Where the command compiles a source file that
+is to be compiled changed, it adds options at the end. Which files those are is said in one of two ways:
+by ``--slow`` and ``--knock`` in front of the compiler (every source file of this call; a caller that makes
+the compiler calls itself says it so), or by the file that NANOLIZE_COMPILED_MARKS names (the files it
+lists; a build system that makes the calls is given the launcher and that variable). The options:
+
+- a file under "slow": no optimisation (-O0), so that a benchmark that runs the file's code gets slower;
+- a file under "knock": -finstrument-functions, so that every function the file defines calls a hook when it
+  is entered, and the verifier's runner ends the case that is running then.
+
+A build system takes it as the launcher of its compilers (CMake: CMAKE_C_COMPILER_LAUNCHER and
+CMAKE_CXX_COMPILER_LAUNCHER), so no build file and no source of the tree is changed. Without the variable,
+and for every other file, the compiler runs as it was called.
+
+The marks file is JSON: {"slow": [paths], "knock": [paths], "log": path, "read": path}: resolved paths of
+source files, where a line is added for every file that was compiled, and where one is added for every file
+of the verifier's own.
+
+What a knocked file includes is not the leaf's: an inline function or a template of a header is compiled
+into the file that uses it, and the linker keeps one copy of it for the whole program, so a hook in that copy
+would end cases that never enter the leaf. GCC is told to leave out every function defined in a file the
+unit includes (-finstrument-functions-exclude-file-list: the files are found by asking the compiler for the
+unit's dependencies first; the list matches by part of a path, so a directory that holds no part of the
+unit's own name stands for its files). Clang has no such list: there the hook is put in after inlining
+(-finstrument-functions-after-inlining), which leaves out what was inlined and no more.
+
+Whole-program optimisation is switched off for a changed file (-fno-lto): with it, the optimisation level and
+the hooks of one file are not that file's alone. Under GCC a knocked file is also compiled without
+optimisation: its functions never run inside a case, and a compiler that optimises code full of hook calls
+takes several times as long (a file that forces inlining: 12 seconds against 3). Under Clang the optimisation
+stays, since inlining is what keeps the hook out of the headers' functions there.
+
+A designed file is compiled as a unit of the verifier's (its first line says so: ``// nanolize-sealed`` and
+the build directory's own word). Such a unit takes the verifier's header first, by its own place, then the
+designed file, and it writes down, before the file and after it, what the header's macros and the words they
+are made of expand to. Before the unit is compiled it is read as the compiler reads it, and it is refused
+(an error with the designed file's place, and no compile) where
+
+- a file named as the verifier's header that is not the verifier's is among what the unit takes (a file of
+  the tree in an include directory, or beside the designed file), or
+- what was written down before the file, or after it, is not what the verifier's header alone gives: a
+  header of the tree, or the designed file itself, defined one of the macros again, or one of the words they
+  use, so that a check would check nothing.
+
+Every compile is written to the marks file's log where it names one: how the file was compiled ("plain",
+"slow", "knock"), the file, and the object it was compiled to. The verifier takes the objects of a file whose
+marks change from that record, whatever the build system says of its own compiler calls.
+
+A file of the verifier's own (a unit, the runner) is also written to the record the marks file names as
+"read": the file, the object, and a digest of the bytes that were read of it here (of a unit's header too).
+The verifier holds that record after the build against what it wrote: a unit that a build file of the tree
+wrote again before it was compiled has another digest, and one that was compiled without this launcher has
+no line.
+
+It keeps to the standard library, and it fails loudly: a marks file that cannot be read stops the build
+rather than letting a build that was to be changed pass for one that was.
+"""
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+MARKS = "NANOLIZE_COMPILED_MARKS"
+SOURCES = (".c", ".cc", ".cpp", ".cxx", ".c++")
+SLOW = ["-O0", "-fno-lto", "-Wno-error"]  # a slowed file may warn where it did not (fortified functions want optimisation)
+# Options whose next word is their value: such a word is no source file, and the dependency pass drops some.
+VALUED = {"-o", "-x", "-include", "-imacros", "-isystem", "-iquote", "-idirafter", "-iprefix", "-isysroot", "-I", "-D",
+          "-U", "-MF", "-MT", "-MQ", "-Xclang", "-arch", "-target", "--param", "-L", "-l", "-u", "-z", "-T", "-e"}
+OUTPUT = {"-o", "-MF", "-MT", "-MQ"}          # with their value: where the compile writes
+OUTPUT_FLAGS = {"-c", "-S", "-E", "-MD", "-MMD", "-MP", "-M", "-MM", "-MG"}
+MAX_OPTION = 100000   # characters of one option: a system takes no argument longer than 128 KiB
+SEALED = re.compile(r"// nanolize-sealed ([0-9a-f]{32})\s*\Z")  # the first line of a unit of the verifier's
+HEADER = "nanolize.h"
+
+
+def sources(command):
+    """The source files the compiler call ``command`` compiles: its words that end as a source file does
+    and are no option's value."""
+    found, skip = [], False
+    for word in command[1:]:
+        if skip:
+            skip = False
+        elif word in VALUED:
+            skip = True
+        elif not word.startswith("-") and word.lower().endswith(SOURCES):
+            found.append(word)
+    return found
+
+
+def family(compiler):
+    """"clang" or "gcc": which of the two the program ``compiler`` is, by what it says of itself."""
+    try:
+        said = subprocess.run([compiler, "--version"], capture_output=True, text=True, timeout=60).stdout
+    except (OSError, subprocess.SubprocessError):
+        said = ""
+    return "clang" if "clang" in said.lower() else "gcc"
+
+
+def reading(command, source):
+    """The compiler call ``command`` without what makes it write: the words that read the unit ``source``."""
+    words, skip, value = [command[0]], False, False
+    for word in command[1:]:
+        if skip:
+            skip = False
+        elif value:
+            words.append(word)  # an option's value, whatever it ends like (-include lib/prefix.c)
+            value = False
+        elif word in OUTPUT:
+            skip = True
+        elif word in VALUED:
+            words.append(word)
+            value = True
+        elif word in OUTPUT_FLAGS or word.startswith(("-o", "-MF", "-MT", "-MQ")) and word not in VALUED \
+                or word != source and not word.startswith("-") and word.lower().endswith(SOURCES):
+            continue
+        else:
+            words.append(word)
+    return words
+
+
+def output(command):
+    """The object the compiler call ``command`` writes, as a whole path, or None."""
+    for index, word in enumerate(command[:-1]):
+        if word == "-o":
+            return os.path.abspath(command[index + 1])
+    return None
+
+
+def included(command, source):
+    """The files the unit ``source`` of ``command`` includes, as the compiler names them: its dependencies
+    without the file itself."""
+    words = reading(command, source)
+    with tempfile.TemporaryDirectory(prefix="nanolize-slowcc-") as directory:
+        rule = os.path.join(directory, "rule.d")
+        done = subprocess.run([*words, "-M", "-MF", rule], capture_output=True, text=True)
+        if done.returncode != 0 or not os.path.exists(rule):
+            # The compile itself will say what is wrong with the file; nothing is known of what it includes.
+            return None
+        with open(rule, encoding="utf-8", errors="surrogateescape") as stream:
+            text = stream.read()
+    return [name for name in dependencies(text) if name != source]
+
+
+def dependencies(rule):
+    """The prerequisites of the make rule ``rule`` (what a compiler writes with -M), in order."""
+    text = rule.replace("\\\n", " ")
+    _, _, rest = text.partition(": ")
+    names, name, index = [], "", 0
+    while index < len(rest):
+        character = rest[index]
+        if character == "\\" and index + 1 < len(rest) and rest[index + 1] in " \\#:":
+            name += rest[index + 1]
+            index += 2
+            continue
+        if character == "$" and rest[index + 1:index + 2] == "$":
+            name += "$"
+            index += 2
+            continue
+        if character.isspace():
+            if name:
+                names.append(name)
+            name = ""
+        else:
+            name += character
+        index += 1
+    if name:
+        names.append(name)
+    return names
+
+
+def exclusions(names, source):
+    """What GCC is told to leave out for the unit ``source`` that includes ``names``: parts of paths, each of
+    which is in the path of an included file and in no part of the unit's own name. A directory stands for
+    the files in it where its path is no part of the unit's name; otherwise each file is named itself. A file
+    whose own name is part of the unit's name stays instrumented."""
+    parts = set()
+    for name in names:
+        directory = os.path.dirname(name)
+        part = directory + "/" if directory and (directory + "/") not in source and directory != "/" else name
+        if part and part not in source:
+            parts.add(part)
+    # A part that holds a shorter one is left out by the shorter one already.
+    kept = []
+    for part in sorted(parts, key=len):
+        if not any(shorter in part for shorter in kept):
+            kept.append(part)
+    return sorted(kept)
+
+
+def knock_options(command, source):
+    """The options that make every function the unit ``source`` itself defines call the hook."""
+    if family(command[0]) == "clang":
+        return ["-finstrument-functions-after-inlining", "-fno-lto", "-Wno-error"]
+    names = included(command, source)
+    options, line = [], ""
+    for part in exclusions(names or [], source):
+        word = part.replace(",", "\\,")
+        if line and len(line) + len(word) + 1 > MAX_OPTION:
+            options.append(line)
+            line = ""
+        line = line + "," + word if line else word
+    if line:
+        options.append(line)
+    return ["-finstrument-functions", *("-finstrument-functions-exclude-file-list=" + line for line in options),
+            "-O0", "-fno-lto", "-Wno-error"]
+
+
+def _captured(text, tag, which):
+    """What the unit wrote down at ``which`` ("before", "after"), from its text as the compiler reads it: the
+    rest of the one line that holds the unit's mark. None where no line holds it, and Twice where the mark
+    stands more than once: the unit writes it once, so a second one is a copy that a file of the tree made
+    (of the unit's own line, read from the build directory, or by taking the unit a second time)."""
+    marker = '"nanolize-seal-' + tag + "-" + which + '"'
+    if text.count(marker) > 1:
+        return Twice
+    for line in text.splitlines():
+        at = line.find(marker)
+        if at >= 0:
+            return " ".join(line[at + len(marker):].split())
+    return None
+
+
+class Twice:
+    """What _captured answers for a mark that stands more than once."""
+
+
+def _read(words, unit, directory, name):
+    """The unit ``unit`` as the compiler call ``words`` reads it: (its text, the files it takes), or the
+    compiler's own complaint as a string."""
+    text, rule = os.path.join(directory, name + ".ii"), os.path.join(directory, name + ".d")
+    done = subprocess.run([*words, "-E", "-MD", "-MF", rule, "-o", text], capture_output=True, text=True)
+    if done.returncode != 0 or not os.path.exists(text):
+        return done.stderr or "the unit could not be read"
+    with open(text, encoding="utf-8", errors="surrogateescape") as stream:
+        read = stream.read()
+    with open(rule, encoding="utf-8", errors="surrogateescape") as stream:
+        return read, dependencies(stream.read())
+
+
+def named(source, data):
+    """(The header, the designed file) that the verifier's unit ``source`` (its bytes: ``data``) takes, as real
+    paths, and the unit's lines; None in the place of the two paths for a file that is no such unit."""
+    lines = data.decode("utf-8", "surrogateescape").splitlines()
+    takes = [match.group(1) for match in (re.match(r'#include "(.*)"\s*\Z', line) for line in lines) if match]
+    if len(takes) != 2:
+        return None, lines
+    here = os.path.dirname(os.path.abspath(source))
+    return tuple(os.path.realpath(os.path.join(here, name)) for name in takes), lines
+
+
+def sealed(command, source, tag, data):
+    """Why the verifier's unit ``source`` (its bytes: ``data``) is not compiled, as lines a compiler would
+    write, or None for a unit that is what the verifier wrote: it takes the verifier's header and no other
+    file of that name, and what the header's macros expand to is the same before the designed file, after it,
+    and for the header alone. A unit that cannot be read as the compiler reads it is not compiled either: what
+    cannot be read cannot be held against anything."""
+    paths, lines = named(source, data)
+    if paths is None:
+        return source + ":1:1: error: this is no unit of the verifier's"
+    header, designed = paths
+    place = designed + ":1:1: error: "
+    with tempfile.TemporaryDirectory(prefix="nanolize-slowcc-") as directory:
+        found = _read(reading(command, source), source, directory, "unit")
+        if isinstance(found, str):
+            # The compiler's own words first (a designed file that does not compile has its place there), then
+            # that nothing was compiled: a reading that fails is never taken for a unit that is whole.
+            return found.rstrip("\n") + "\n" + place + "the verifier's unit of this file could not be read as the " \
+                                                       "compiler reads it, so it was not compiled"
+        text, taken = found
+        for name in taken:
+            if os.path.basename(name) == HEADER and os.path.realpath(name) != header:
+                return place + "a file of the tree is named as the verifier's header and stands where a designed " \
+                               "file finds it (" + os.path.realpath(name) + "): no file of a project is named " + HEADER
+        # The header alone, read by the same compiler with the same standard and nothing else of the call.
+        alone = os.path.join(directory, "alone.cpp")
+        end = next(index for index, line in enumerate(lines) if "nanolize-seal-" + tag + "-before" in line)
+        with open(alone, "w", encoding="utf-8", errors="surrogateescape") as stream:
+            stream.write("\n".join('#include "' + header + '"' if line.startswith('#include "') else line
+                                   for line in lines[:end + 1]) + "\n")
+        kept = [word for word in command[1:] if word.startswith(("-std=", "-DNANOLIZE_FILE="))]
+        found = _read([command[0], "-x", "c++", *kept, alone], alone, directory, "alone")
+        if isinstance(found, str):
+            return place + "the verifier's header could not be read alone"
+        wanted = _captured(found[0], tag, "before")
+        for which in ("before", "after"):
+            if _captured(text, tag, which) is Twice:
+                return place + "what the verifier's unit writes down of its header stands twice in what the " \
+                               "compiler reads (a file of the tree holds a copy of it, or takes the unit again): " \
+                               "a check of this file would check nothing"
+            if wanted is None or wanted is Twice or _captured(text, tag, which) != wanted:
+                # What is written down after the file is also what the file itself made of the words.
+                return place + ("" if which == "before" else "this file itself or ") + "a header of the tree changes what " \
+                    "the verifier's header defines (" + (
+                    "it stands in front of the verifier's" if which == "before" else "it defines a macro of the "
+                    "verifier's again, or a word such a macro uses") + "): a check of this file would check nothing"
+    return None
+
+
+def content(source):
+    try:
+        with open(source, "rb") as stream:
+            return stream.read()
+    except OSError:
+        return b""
+
+
+def first_line(data):
+    return data[:200].split(b"\n")[0].decode("utf-8", "replace")
+
+
+def added(command, every=()):
+    """What is added to the compiler call ``command``: for each of its source files what ``every`` says
+    ("slow", "knock"), else what the marks say of that file. Raises Refused for a unit of the verifier's that
+    is not what the verifier wrote (sealed)."""
+    path = os.environ.get(MARKS)
+    marks = {}
+    if path:
+        with open(path, encoding="utf-8") as stream:
+            marks = json.load(stream)
+    slow, knock = set(marks.get("slow") or ()), set(marks.get("knock") or ())
+    if every:
+        slow, knock = set(), set()
+    options, lines, read, target = [], [], [], output(command) or ""
+    own = os.path.dirname(os.path.realpath(__file__)) + os.sep
+    for source in sources(command):
+        real = os.path.realpath(source)
+        data = content(source)
+        unit = SEALED.match(first_line(data))
+        if unit:
+            complaint = sealed(command, source, unit.group(1), data)
+            if complaint:
+                raise Refused(complaint)
+        if unit or real.startswith(own):
+            # A file of the verifier's (a unit, the runner): what was read of it here, and of the header a unit takes.
+            header = named(source, data)[0][0] if unit else None
+            read.append("\t".join((real, target, hashlib.sha256(data).hexdigest(),
+                                   hashlib.sha256(content(header)).hexdigest() if header else "")) + "\n")
+        how = []
+        if "slow" in every or real in slow:
+            options += SLOW
+            how.append("slow")
+        if "knock" in every or real in knock:
+            options += knock_options(command, source)
+            how.append("knock")
+        lines.append("\t".join(("+".join(how) or "plain", real, target)) + "\n")
+    if lines and marks.get("log"):
+        with open(marks["log"], "a", encoding="utf-8") as stream:
+            stream.write("".join(lines))
+    if read and marks.get("read"):
+        with open(marks["read"], "a", encoding="utf-8") as stream:
+            stream.write("".join(read))
+    return options
+
+
+class Refused(Exception):
+    """A unit of the verifier's that is not compiled: the line a compiler would write of it."""
+
+
+def main(command):
+    every = []
+    while command and command[0] in ("--slow", "--knock"):
+        every.append(command[0][2:])
+        command = command[1:]
+    if not command:
+        sys.stderr.write("usage: slowcc [--slow] [--knock] <compiler> <arguments>\n")
+        return 2
+    try:
+        options = added(command, every)
+    except Refused as error:
+        sys.stderr.write(str(error) + "\n")
+        return 1
+    except Exception as error:  # the marks cannot be read or the compiler cannot be asked: no silent plain build
+        sys.stderr.write("slowcc: " + type(error).__name__ + ": " + str(error) + "\n")
+        return 2
+    try:
+        os.execvp(command[0], [*command, *options])
+    except OSError as error:
+        sys.stderr.write("slowcc: " + command[0] + ": " + str(error.strerror or error) + "\n")
+        return 127
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

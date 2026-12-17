@@ -1,0 +1,42 @@
+name: Check the pinned structure index tool
+
+# Started by hand: before the pin of the structure index tool moves, before a release, and before a
+# platform is used for the first time. It downloads the pinned bundle (about 66 MB) and builds the
+# index of the sample project with it, so it is not one of the checks of every push.
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: The machine to check the bundle on
+        type: choice
+        default: ubuntu-latest
+        options:
+          - ubuntu-latest
+          - ubuntu-24.04-arm
+          - macos-latest
+          - macos-15-intel
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: pinned tool (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: ${{ fromJSON(format('["{0}"]', inputs.runner || 'ubuntu-latest')) }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: "3.11"
+      - name: Install nanolize
+        run: python -m pip install -e .
+      - name: Say what the machine is
+        run: python -c "import platform, sys; print(platform.platform(), platform.machine(), sys.version)"
+      # The bundle is installed from the registry and held to the pinned digest; the index of the
+      # sample project is then built as a run builds it and compared with the recorded one.
+      - name: Build the sample project's index with the real bundle and compare it with the record
+        run: python scripts/verify_codegraph_integration.py

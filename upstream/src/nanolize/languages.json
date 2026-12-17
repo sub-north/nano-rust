@@ -1,0 +1,51 @@
+{
+  "about": "The languages a job has generators for (languages.py): what a designed test file, a scenario file and a benchmark file of a leaf are written in, and how a leaf of that language is slowed and knocked out. A table of its own beside ecosystems.json: an ecosystem says what an install and a test runner are, and asking it of C sources would change what every reader says of a Python project with an extension. Suffixes are lower case and start with a dot. generators: native (the code that exists for Python and for Node), compiled (the toolkit of nanolize.compiled: a build shell, the verifier's runner), node (the benchmark runner for ES modules), or null (none). files: how a designed file of each kind is named ({stem} is its lower-case name). other_files, which may be left out: the other names a designed file of a kind may have, read as that kind and never written by default (the benchmark file of a Node project whose designed tests run under Jest is plain JavaScript, as its test files are). slow_unit and knock_unit: what of a leaf a slowdown and a knockout can change alone. CUDA sources (.cu, with the header .cuh) are C++ in a device compiler's dialect and are the cpp entry's: a back end of such files with a generator script beside them is a C++ leaf, not a Python one.",
+  "languages": {
+    "python": {
+      "suffixes": [".py"],
+      "headers": [],
+      "toolkit": null,
+      "generators": {"test": "native", "scenario": "native", "benchmark": "native"},
+      "files": {"test": "test_{stem}.py", "scenario": "scenario_{stem}.py", "benchmark": "bench_{stem}.py"},
+      "slow_unit": "function",
+      "knock_unit": "function"
+    },
+    "node": {
+      "suffixes": [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"],
+      "headers": [".d.ts", ".d.mts", ".d.cts"],
+      "toolkit": null,
+      "generators": {"test": "native", "scenario": null, "benchmark": "node"},
+      "files": {"test": "{stem}.test.ts", "scenario": null, "benchmark": "bench_{stem}.timed.ts"},
+      "other_files": {"benchmark": ["bench_{stem}.timed.js"]},
+      "slow_unit": "function",
+      "knock_unit": "function"
+    },
+    "cpp": {
+      "suffixes": [".c", ".cc", ".cpp", ".cxx", ".c++", ".cu"],
+      "headers": [".h", ".hh", ".hpp", ".hxx", ".h++", ".inl", ".ipp", ".tcc", ".cuh"],
+      "toolkit": "cpp",
+      "generators": {"test": "compiled", "scenario": "compiled", "benchmark": "compiled"},
+      "files": {"test": "test_{stem}.cpp", "scenario": "scenario_{stem}.cpp", "benchmark": "bench_{stem}.cpp"},
+      "slow_unit": "file",
+      "knock_unit": "file"
+    },
+    "rust": {
+      "suffixes": [".rs"],
+      "headers": [],
+      "toolkit": "rust",
+      "generators": {"test": "compiled", "scenario": "compiled", "benchmark": "compiled"},
+      "files": {"test": "test_{stem}.rs", "scenario": "scenario_{stem}.rs", "benchmark": "bench_{stem}.rs"},
+      "slow_unit": "file",
+      "knock_unit": "file"
+    },
+    "go": {
+      "suffixes": [".go"],
+      "headers": [],
+      "toolkit": "go",
+      "generators": {"test": "compiled", "scenario": "compiled", "benchmark": "compiled"},
+      "files": {"test": "{stem}_test.go", "scenario": "scenario_{stem}.go", "benchmark": "bench_{stem}.go"},
+      "slow_unit": "file",
+      "knock_unit": "file"
+    }
+  }
+}

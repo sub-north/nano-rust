@@ -1,0 +1,97 @@
+{
+  "schema_version": 1,
+  "name": "shapes",
+  "goal": "Keep the package's public names, the shapes and their registry; rendering, the report command and the native helper are optional.",
+  "capabilities": [
+    {
+      "id": "api",
+      "label": "Public names of the package",
+      "description": "Importing shapes gives Shape, Circle, Square, create and register, registers the built-in shapes and exports the unit helpers.",
+      "required": true,
+      "paths": ["shapes/__init__.py"],
+      "depends_on": ["geometry", "registry"]
+    },
+    {
+      "id": "geometry",
+      "label": "Shapes and their areas",
+      "description": "Shape is a named shape that describes itself with its area; Circle and Square compute theirs, a square's side converted with the unit helpers.",
+      "paths": ["shapes/base.py", "shapes/circle.py", "shapes/square.py", "shapes/units.py"],
+      "depends_on": []
+    },
+    {
+      "id": "registry",
+      "label": "Shapes by name",
+      "description": "register stores a factory under a name and create builds a shape from one; importing the plugins registers circle and square.",
+      "paths": ["shapes/registry.py", "shapes/plugins/__init__.py", "shapes/plugins/builtin.py"],
+      "depends_on": ["geometry"]
+    },
+    {
+      "id": "render",
+      "label": "Text rendering",
+      "description": "render returns a shape's description centred in a line of dashes.",
+      "paths": ["shapes/render.py", "shapes/draw.py"],
+      "depends_on": ["geometry"]
+    },
+    {
+      "id": "report",
+      "label": "Report command",
+      "description": "tools/report.py prints one rendered circle and the description of a square made by name.",
+      "paths": ["tools/report.py"],
+      "depends_on": ["api", "render"]
+    },
+    {
+      "id": "native",
+      "label": "Native area helper",
+      "description": "A C++ function for the area of a square, and the script that compiles it.",
+      "paths": ["shapes/native/area.cpp", "shapes/native/area.h", "scripts/build.sh"],
+      "depends_on": []
+    }
+  ],
+  "checks": [
+    {
+      "name": "frozen-output-api",
+      "argv": ["__PYTHON__", "-B", "tests/delivery/snapshot.py", "api"],
+      "capabilities": ["api"],
+      "role": "original",
+      "compare": "output",
+      "inputs": ["tests/delivery/snapshot.py"],
+      "timeout": 20
+    },
+    {
+      "name": "frozen-output-geometry",
+      "argv": ["__PYTHON__", "-B", "tests/delivery/snapshot.py", "geometry"],
+      "capabilities": ["geometry"],
+      "role": "original",
+      "compare": "output",
+      "inputs": ["tests/delivery/snapshot.py"],
+      "timeout": 20
+    },
+    {
+      "name": "frozen-output-registry",
+      "argv": ["__PYTHON__", "-B", "tests/delivery/snapshot.py", "registry"],
+      "capabilities": ["registry"],
+      "role": "original",
+      "compare": "output",
+      "inputs": ["tests/delivery/snapshot.py"],
+      "timeout": 20
+    },
+    {
+      "name": "frozen-output-render",
+      "argv": ["__PYTHON__", "-B", "tests/delivery/snapshot.py", "render"],
+      "capabilities": ["render"],
+      "role": "original",
+      "compare": "output",
+      "inputs": ["tests/delivery/snapshot.py"],
+      "timeout": 20
+    },
+    {
+      "name": "frozen-output-report",
+      "argv": ["__PYTHON__", "-B", "tests/delivery/snapshot.py", "report"],
+      "capabilities": ["report"],
+      "role": "original",
+      "compare": "output",
+      "inputs": ["tests/delivery/snapshot.py"],
+      "timeout": 20
+    }
+  ]
+}

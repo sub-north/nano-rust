@@ -1,0 +1,9 @@
+include LICENSE README.md AGENTS.md mcp_config.json package.json
+recursive-include skills *.md *.yaml
+recursive-include .antigravity-plugin *.json
+recursive-include .pi *.ts
+recursive-include .claude-plugin *.json
+recursive-include .codex-plugin *.json
+recursive-include scripts *.py
+recursive-include docs *.md *.png *.html
+recursive-include examples *.py *.md *.json *.jsonl *.yaml *.cpp *.h *.sh

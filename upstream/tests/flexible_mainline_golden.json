@@ -1,0 +1,1390 @@
+{
+ "baseline": {
+  "batches": [
+   "[\"session\", \"start\"]",
+   "[\"decision\", 1, \"applied\", \"create_workspace\", null, [[\"create_workspace\", {}, null, false], [\"write_test_facts\", {}, null, false], [\"capture_baseline\", {}, null, false], [\"design_leaf_tests\", {}, null, false], [\"seal_contract\", {}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 1}, \"create_workspace\"]",
+   "[\"op\", {\"index\": 0, \"round\": 1}, \"create_workspace\", \"strategy:controller\", \"ok\", \"created\", {}, {}]",
+   "[\"start\", {\"index\": 1, \"round\": 1}, \"write_test_facts\"]",
+   "[\"op\", {\"index\": 1, \"round\": 1}, \"write_test_facts\", \"strategy:controller\", \"ok\", \"not_run\", {}, {}]",
+   "[\"start\", {\"index\": 2, \"round\": 1}, \"capture_baseline\"]",
+   "[\"op\", {\"index\": 2, \"round\": 1}, \"capture_baseline\", \"strategy:controller\", \"ok\", \"ready\", {}, {}]",
+   "[\"start\", {\"index\": 3, \"round\": 1}, \"design_leaf_tests\"]",
+   "[\"op\", {\"index\": 3, \"round\": 1}, \"design_leaf_tests\", \"strategy:controller\", \"ok\", \"not_run\", {}, {}]",
+   "[\"start\", {\"index\": 4, \"round\": 1}, \"seal_contract\"]",
+   "[\"op\", {\"index\": 4, \"round\": 1}, \"seal_contract\", \"strategy:controller\", \"ok\", \"done\", {}, {}]",
+   "[\"decision\", 2, \"applied\", \"run_agent\", \"initial\", [[\"run_agent\", {\"instructions\": \"Keep falsy values.\", \"role\": \"implement\"}, null, false], [\"save_candidate\", {\"reason\": \"An implementation\"}, null, false], [\"compare_behavior\", {}, null, false], [\"measure_code\", {}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 2}, \"run_agent\"]",
+   "[\"op\", {\"index\": 0, \"round\": 2}, \"run_agent\", \"strategy:controller\", \"ok\", \"completed\", {\"instructions\": \"Keep falsy values.\", \"role\": \"implement\"}, {}]",
+   "[\"start\", {\"index\": 1, \"round\": 2}, \"save_candidate\"]",
+   "[\"op\", {\"index\": 1, \"round\": 2}, \"save_candidate\", \"strategy:controller\", \"ok\", \"done\", {\"reason\": \"An implementation\"}, {}]",
+   "[\"start\", {\"index\": 2, \"round\": 2}, \"compare_behavior\"]",
+   "[\"op\", {\"index\": 2, \"round\": 2}, \"compare_behavior\", \"strategy:controller\", \"ok\", \"checks_passed\", {}, {}]",
+   "[\"start\", {\"index\": 3, \"round\": 2}, \"measure_code\"]",
+   "[\"op\", {\"index\": 3, \"round\": 2}, \"measure_code\", \"strategy:controller\", \"ok\", \"measured\", {}, {}]",
+   "[\"decision\", 3, \"applied\", \"select_candidate\", \"deliver\", [[\"select_candidate\", {\"candidate_id\": \"candidate-1\", \"reason\": \"The candidate to deliver\"}, null, false], [\"evaluate_acceptance\", {}, null, false], [\"deliver\", {\"reason\": \"The candidate to deliver\"}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 3}, \"select_candidate\"]",
+   "[\"op\", {\"index\": 0, \"round\": 3}, \"select_candidate\", \"strategy:controller\", \"ok\", \"selected\", {\"candidate_id\": \"candidate-1\", \"reason\": \"The candidate to deliver\"}, {}]",
+   "[\"op\", {\"index\": 1, \"round\": 3}, \"evaluate_acceptance\", \"strategy:controller\", \"ok\", \"incomplete\", {}, {\"gaps\": [\"installation_not_passed\"]}]",
+   "[\"start\", {\"index\": 2, \"round\": 3}, \"deliver\"]",
+   "[\"op\", {\"index\": 2, \"round\": 3}, \"deliver\", \"strategy:controller\", \"ok\", \"completed_with_gaps\", {\"reason\": \"The candidate to deliver\"}, {\"gaps\": [\"installation_not_passed\"]}]"
+  ],
+  "delivers_uncompared": [
+   "[\"session\", \"start\"]",
+   "[\"decision\", 1, \"applied\", \"create_workspace\", null, [[\"create_workspace\", {}, null, false], [\"write_test_facts\", {}, null, false], [\"capture_baseline\", {}, null, false], [\"design_leaf_tests\", {}, null, false], [\"seal_contract\", {}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 1}, \"create_workspace\"]",
+   "[\"op\", {\"index\": 0, \"round\": 1}, \"create_workspace\", \"strategy:controller\", \"ok\", \"created\", {}, {}]",
+   "[\"start\", {\"index\": 1, \"round\": 1}, \"write_test_facts\"]",
+   "[\"op\", {\"index\": 1, \"round\": 1}, \"write_test_facts\", \"strategy:controller\", \"ok\", \"not_run\", {}, {}]",
+   "[\"start\", {\"index\": 2, \"round\": 1}, \"capture_baseline\"]",
+   "[\"op\", {\"index\": 2, \"round\": 1}, \"capture_baseline\", \"strategy:controller\", \"ok\", \"ready\", {}, {}]",
+   "[\"start\", {\"index\": 3, \"round\": 1}, \"design_leaf_tests\"]",
+   "[\"op\", {\"index\": 3, \"round\": 1}, \"design_leaf_tests\", \"strategy:controller\", \"ok\", \"not_run\", {}, {}]",
+   "[\"start\", {\"index\": 4, \"round\": 1}, \"seal_contract\"]",
+   "[\"op\", {\"index\": 4, \"round\": 1}, \"seal_contract\", \"strategy:controller\", \"ok\", \"done\", {}, {}]",
+   "[\"decision\", 2, \"applied\", \"run_agent\", \"initial\", [[\"run_agent\", {\"role\": \"implement\"}, null, false], [\"save_candidate\", {\"reason\": \"An implementation\"}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 2}, \"run_agent\"]",
+   "[\"op\", {\"index\": 0, \"round\": 2}, \"run_agent\", \"strategy:controller\", \"ok\", \"completed\", {\"role\": \"implement\"}, {}]",
+   "[\"start\", {\"index\": 1, \"round\": 2}, \"save_candidate\"]",
+   "[\"op\", {\"index\": 1, \"round\": 2}, \"save_candidate\", \"strategy:controller\", \"ok\", \"done\", {\"reason\": \"An implementation\"}, {}]",
+   "[\"decision\", 3, \"applied\", \"compare_behavior\", \"verify\", [[\"deliver\", {\"reason\": \"The candidate to deliver\"}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 3}, \"deliver\"]",
+   "[\"op\", {\"index\": 0, \"round\": 3}, \"deliver\", \"strategy:controller\", \"blocked\", \"blocked\", {\"reason\": \"The candidate to deliver\"}, {\"reason\": \"No full behavior comparison is bound to the current candidate: run compare_behavior without check_names first\"}]",
+   "[\"decision\", 4, \"applied\", \"compare_behavior\", \"verify\", [[\"compare_behavior\", {}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 4}, \"compare_behavior\"]",
+   "[\"op\", {\"index\": 0, \"round\": 4}, \"compare_behavior\", \"strategy:controller\", \"ok\", \"checks_passed\", {}, {}]",
+   "[\"decision\", 5, \"applied\", \"select_candidate\", \"deliver\", [[\"select_candidate\", {\"candidate_id\": \"candidate-1\", \"reason\": \"no_executed_failures\"}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 5}, \"select_candidate\"]",
+   "[\"op\", {\"index\": 0, \"round\": 5}, \"select_candidate\", \"strategy:controller\", \"ok\", \"selected\", {\"candidate_id\": \"candidate-1\", \"reason\": \"no_executed_failures\"}, {}]",
+   "[\"decision\", 6, \"applied\", \"deliver\", \"deliver\", [[\"deliver\", {\"reason\": \"no_executed_failures\"}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 6}, \"deliver\"]",
+   "[\"op\", {\"index\": 0, \"round\": 6}, \"deliver\", \"strategy:controller\", \"ok\", \"completed_with_gaps\", {\"reason\": \"no_executed_failures\"}, {\"gaps\": [\"installation_not_passed\"]}]"
+  ],
+  "delivers_unselected": [
+   "[\"session\", \"start\"]",
+   "[\"decision\", 1, \"applied\", \"create_workspace\", null, [[\"create_workspace\", {}, null, false], [\"write_test_facts\", {}, null, false], [\"capture_baseline\", {}, null, false], [\"design_leaf_tests\", {}, null, false], [\"seal_contract\", {}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 1}, \"create_workspace\"]",
+   "[\"op\", {\"index\": 0, \"round\": 1}, \"create_workspace\", \"strategy:controller\", \"ok\", \"created\", {}, {}]",
+   "[\"start\", {\"index\": 1, \"round\": 1}, \"write_test_facts\"]",
+   "[\"op\", {\"index\": 1, \"round\": 1}, \"write_test_facts\", \"strategy:controller\", \"ok\", \"not_run\", {}, {}]",
+   "[\"start\", {\"index\": 2, \"round\": 1}, \"capture_baseline\"]",
+   "[\"op\", {\"index\": 2, \"round\": 1}, \"capture_baseline\", \"strategy:controller\", \"ok\", \"ready\", {}, {}]",
+   "[\"start\", {\"index\": 3, \"round\": 1}, \"design_leaf_tests\"]",
+   "[\"op\", {\"index\": 3, \"round\": 1}, \"design_leaf_tests\", \"strategy:controller\", \"ok\", \"not_run\", {}, {}]",
+   "[\"start\", {\"index\": 4, \"round\": 1}, \"seal_contract\"]",
+   "[\"op\", {\"index\": 4, \"round\": 1}, \"seal_contract\", \"strategy:controller\", \"ok\", \"done\", {}, {}]",
+   "[\"decision\", 2, \"applied\", \"run_agent\", \"initial\", [[\"run_agent\", {\"role\": \"implement\"}, null, false], [\"save_candidate\", {\"reason\": \"An implementation\"}, null, false], [\"compare_behavior\", {}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 2}, \"run_agent\"]",
+   "[\"op\", {\"index\": 0, \"round\": 2}, \"run_agent\", \"strategy:controller\", \"ok\", \"completed\", {\"role\": \"implement\"}, {}]",
+   "[\"start\", {\"index\": 1, \"round\": 2}, \"save_candidate\"]",
+   "[\"op\", {\"index\": 1, \"round\": 2}, \"save_candidate\", \"strategy:controller\", \"ok\", \"done\", {\"reason\": \"An implementation\"}, {}]",
+   "[\"start\", {\"index\": 2, \"round\": 2}, \"compare_behavior\"]",
+   "[\"op\", {\"index\": 2, \"round\": 2}, \"compare_behavior\", \"strategy:controller\", \"ok\", \"checks_passed\", {}, {}]",
+   "[\"decision\", 3, \"applied\", \"select_candidate\", \"deliver\", [[\"deliver\", {\"reason\": \"The candidate to deliver\"}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 3}, \"deliver\"]",
+   "[\"op\", {\"index\": 0, \"round\": 3}, \"deliver\", \"strategy:controller\", \"ok\", \"completed_with_gaps\", {\"reason\": \"The candidate to deliver\"}, {\"gaps\": [\"installation_not_passed\", \"candidate_not_selected\"]}]"
+  ],
+  "designs_twice": [
+   "[\"session\", \"start\"]",
+   "[\"decision\", 1, \"applied\", \"create_workspace\", null, [[\"create_workspace\", {}, null, false], [\"write_test_facts\", {}, null, false], [\"capture_baseline\", {}, null, false], [\"design_leaf_tests\", {}, null, false], [\"design_leaf_tests\", {}, null, false], [\"seal_contract\", {}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 1}, \"create_workspace\"]",
+   "[\"op\", {\"index\": 0, \"round\": 1}, \"create_workspace\", \"strategy:controller\", \"ok\", \"created\", {}, {}]",
+   "[\"start\", {\"index\": 1, \"round\": 1}, \"write_test_facts\"]",
+   "[\"op\", {\"index\": 1, \"round\": 1}, \"write_test_facts\", \"strategy:controller\", \"ok\", \"not_run\", {}, {}]",
+   "[\"start\", {\"index\": 2, \"round\": 1}, \"capture_baseline\"]",
+   "[\"op\", {\"index\": 2, \"round\": 1}, \"capture_baseline\", \"strategy:controller\", \"ok\", \"ready\", {}, {}]",
+   "[\"start\", {\"index\": 3, \"round\": 1}, \"design_leaf_tests\"]",
+   "[\"op\", {\"index\": 3, \"round\": 1}, \"design_leaf_tests\", \"strategy:controller\", \"ok\", \"not_run\", {}, {}]",
+   "[\"op\", {\"index\": 4, \"round\": 1}, \"design_leaf_tests\", \"strategy:controller\", \"blocked\", \"blocked\", {}, {\"reason\": \"design_leaf_tests already ran for this job\"}]",
+   "[\"op\", {\"index\": 5, \"round\": 1}, \"seal_contract\", \"strategy:controller\", \"skipped\", \"skipped\", {}, {\"reason\": \"The batch ended before this call ran\"}]",
+   "[\"decision\", 2, \"applied\", \"seal_contract\", null, [[\"seal_contract\", {}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 2}, \"seal_contract\"]",
+   "[\"op\", {\"index\": 0, \"round\": 2}, \"seal_contract\", \"strategy:controller\", \"ok\", \"done\", {}, {}]",
+   "[\"decision\", 3, \"applied\", \"run_agent\", \"initial\", [[\"run_agent\", {\"role\": \"implement\"}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 3}, \"run_agent\"]",
+   "[\"op\", {\"index\": 0, \"round\": 3}, \"run_agent\", \"strategy:controller\", \"ok\", \"completed\", {\"role\": \"implement\"}, {}]",
+   "[\"decision\", 4, \"applied\", \"save_candidate\", \"initial\", [[\"save_candidate\", {\"reason\": \"The drafts of the initial author call\"}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 4}, \"save_candidate\"]",
+   "[\"op\", {\"index\": 0, \"round\": 4}, \"save_candidate\", \"strategy:controller\", \"ok\", \"done\", {\"reason\": \"The drafts of the initial author call\"}, {}]",
+   "[\"decision\", 5, \"applied\", \"compare_behavior\", \"verify\", [[\"compare_behavior\", {}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 5}, \"compare_behavior\"]",
+   "[\"op\", {\"index\": 0, \"round\": 5}, \"compare_behavior\", \"strategy:controller\", \"ok\", \"checks_passed\", {}, {}]",
+   "[\"decision\", 6, \"applied\", \"select_candidate\", \"deliver\", [[\"select_candidate\", {\"candidate_id\": \"candidate-1\", \"reason\": \"no_executed_failures\"}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 6}, \"select_candidate\"]",
+   "[\"op\", {\"index\": 0, \"round\": 6}, \"select_candidate\", \"strategy:controller\", \"ok\", \"selected\", {\"candidate_id\": \"candidate-1\", \"reason\": \"no_executed_failures\"}, {}]",
+   "[\"decision\", 7, \"applied\", \"deliver\", \"deliver\", [[\"deliver\", {\"reason\": \"no_executed_failures\"}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 7}, \"deliver\"]",
+   "[\"op\", {\"index\": 0, \"round\": 7}, \"deliver\", \"strategy:controller\", \"ok\", \"completed_with_gaps\", {\"reason\": \"no_executed_failures\"}, {\"gaps\": [\"installation_not_passed\"]}]"
+  ],
+  "follows_the_advice": [
+   "[\"session\", \"start\"]",
+   "[\"decision\", 1, \"applied\", \"create_workspace\", null, [[\"create_workspace\", {}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 1}, \"create_workspace\"]",
+   "[\"op\", {\"index\": 0, \"round\": 1}, \"create_workspace\", \"strategy:controller\", \"ok\", \"created\", {}, {}]",
+   "[\"decision\", 2, \"applied\", \"write_test_facts\", null, [[\"write_test_facts\", {}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 2}, \"write_test_facts\"]",
+   "[\"op\", {\"index\": 0, \"round\": 2}, \"write_test_facts\", \"strategy:controller\", \"ok\", \"not_run\", {}, {}]",
+   "[\"decision\", 3, \"applied\", \"capture_baseline\", null, [[\"capture_baseline\", {}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 3}, \"capture_baseline\"]",
+   "[\"op\", {\"index\": 0, \"round\": 3}, \"capture_baseline\", \"strategy:controller\", \"ok\", \"ready\", {}, {}]",
+   "[\"decision\", 4, \"applied\", \"design_leaf_tests\", null, [[\"design_leaf_tests\", {}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 4}, \"design_leaf_tests\"]",
+   "[\"op\", {\"index\": 0, \"round\": 4}, \"design_leaf_tests\", \"strategy:controller\", \"ok\", \"not_run\", {}, {}]",
+   "[\"decision\", 5, \"applied\", \"seal_contract\", null, [[\"seal_contract\", {}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 5}, \"seal_contract\"]",
+   "[\"op\", {\"index\": 0, \"round\": 5}, \"seal_contract\", \"strategy:controller\", \"ok\", \"done\", {}, {}]",
+   "[\"decision\", 6, \"applied\", \"run_agent\", \"initial\", [[\"run_agent\", {\"role\": \"implement\"}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 6}, \"run_agent\"]",
+   "[\"op\", {\"index\": 0, \"round\": 6}, \"run_agent\", \"strategy:controller\", \"ok\", \"completed\", {\"role\": \"implement\"}, {}]",
+   "[\"decision\", 7, \"applied\", \"save_candidate\", \"initial\", [[\"save_candidate\", {\"reason\": \"The drafts of the initial author call\"}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 7}, \"save_candidate\"]",
+   "[\"op\", {\"index\": 0, \"round\": 7}, \"save_candidate\", \"strategy:controller\", \"ok\", \"done\", {\"reason\": \"The drafts of the initial author call\"}, {}]",
+   "[\"decision\", 8, \"applied\", \"compare_behavior\", \"verify\", [[\"compare_behavior\", {}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 8}, \"compare_behavior\"]",
+   "[\"op\", {\"index\": 0, \"round\": 8}, \"compare_behavior\", \"strategy:controller\", \"ok\", \"checks_passed\", {}, {}]",
+   "[\"decision\", 9, \"applied\", \"select_candidate\", \"deliver\", [[\"select_candidate\", {\"candidate_id\": \"candidate-1\", \"reason\": \"no_executed_failures\"}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 9}, \"select_candidate\"]",
+   "[\"op\", {\"index\": 0, \"round\": 9}, \"select_candidate\", \"strategy:controller\", \"ok\", \"selected\", {\"candidate_id\": \"candidate-1\", \"reason\": \"no_executed_failures\"}, {}]",
+   "[\"decision\", 10, \"applied\", \"deliver\", \"deliver\", [[\"deliver\", {\"reason\": \"no_executed_failures\"}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 10}, \"deliver\"]",
+   "[\"op\", {\"index\": 0, \"round\": 10}, \"deliver\", \"strategy:controller\", \"ok\", \"completed_with_gaps\", {\"reason\": \"no_executed_failures\"}, {\"gaps\": [\"installation_not_passed\"]}]"
+  ],
+  "invalid_calls": [
+   "[\"session\", \"start\"]",
+   "[\"decision\", 1, \"unavailable\", \"create_workspace\", null, [], [], [\"failed\"]]",
+   "[\"start\", null, \"create_workspace\"]",
+   "[\"op\", null, \"create_workspace\", \"strategy:fixed\", \"ok\", \"created\", {}, {}]",
+   "[\"decision\", 2, \"invalid\", \"write_test_facts\", null, [], [[\"write_test_facts\", \"invalid\"]], [\"call 1 (write_test_facts): unknown parameter unknown (parameters: none)\"]]",
+   "[\"op\", {\"index\": 0, \"round\": 2}, \"write_test_facts\", \"strategy:controller\", \"invalid\", \"invalid\", {}, {\"reason\": \"call 1 (write_test_facts): unknown parameter unknown (parameters: none)\"}]",
+   "[\"start\", null, \"write_test_facts\"]",
+   "[\"op\", null, \"write_test_facts\", \"strategy:fixed\", \"ok\", \"not_run\", {}, {}]",
+   "[\"decision\", 3, \"applied\", \"capture_baseline\", null, [[\"capture_baseline\", {}, null, false], [\"design_leaf_tests\", {}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 3}, \"capture_baseline\"]",
+   "[\"op\", {\"index\": 0, \"round\": 3}, \"capture_baseline\", \"strategy:controller\", \"ok\", \"ready\", {}, {}]",
+   "[\"start\", {\"index\": 1, \"round\": 3}, \"design_leaf_tests\"]",
+   "[\"op\", {\"index\": 1, \"round\": 3}, \"design_leaf_tests\", \"strategy:controller\", \"ok\", \"not_run\", {}, {}]",
+   "[\"decision\", 4, \"applied\", \"seal_contract\", null, [[\"seal_contract\", {}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 4}, \"seal_contract\"]",
+   "[\"op\", {\"index\": 0, \"round\": 4}, \"seal_contract\", \"strategy:controller\", \"ok\", \"done\", {}, {}]",
+   "[\"decision\", 5, \"applied\", \"run_agent\", \"initial\", [[\"run_agent\", {\"role\": \"implement\"}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 5}, \"run_agent\"]",
+   "[\"op\", {\"index\": 0, \"round\": 5}, \"run_agent\", \"strategy:controller\", \"ok\", \"completed\", {\"role\": \"implement\"}, {}]",
+   "[\"decision\", 6, \"applied\", \"save_candidate\", \"initial\", [[\"save_candidate\", {\"reason\": \"The drafts of the initial author call\"}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 6}, \"save_candidate\"]",
+   "[\"op\", {\"index\": 0, \"round\": 6}, \"save_candidate\", \"strategy:controller\", \"ok\", \"done\", {\"reason\": \"The drafts of the initial author call\"}, {}]",
+   "[\"decision\", 7, \"applied\", \"compare_behavior\", \"verify\", [[\"compare_behavior\", {}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 7}, \"compare_behavior\"]",
+   "[\"op\", {\"index\": 0, \"round\": 7}, \"compare_behavior\", \"strategy:controller\", \"ok\", \"checks_passed\", {}, {}]",
+   "[\"decision\", 8, \"applied\", \"select_candidate\", \"deliver\", [[\"select_candidate\", {\"candidate_id\": \"candidate-1\", \"reason\": \"no_executed_failures\"}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 8}, \"select_candidate\"]",
+   "[\"op\", {\"index\": 0, \"round\": 8}, \"select_candidate\", \"strategy:controller\", \"ok\", \"selected\", {\"candidate_id\": \"candidate-1\", \"reason\": \"no_executed_failures\"}, {}]",
+   "[\"decision\", 9, \"applied\", \"deliver\", \"deliver\", [[\"deliver\", {\"reason\": \"no_executed_failures\"}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 9}, \"deliver\"]",
+   "[\"op\", {\"index\": 0, \"round\": 9}, \"deliver\", \"strategy:controller\", \"ok\", \"completed_with_gaps\", {\"reason\": \"no_executed_failures\"}, {\"gaps\": [\"installation_not_passed\"]}]"
+  ],
+  "never_answers": [
+   "[\"session\", \"start\"]",
+   "[\"decision\", 1, \"unavailable\", \"create_workspace\", null, [], [], [\"failed\"]]",
+   "[\"start\", null, \"create_workspace\"]",
+   "[\"op\", null, \"create_workspace\", \"strategy:fixed\", \"ok\", \"created\", {}, {}]",
+   "[\"decision\", 2, \"unavailable\", \"write_test_facts\", null, [], [], [\"failed\"]]",
+   "[\"start\", null, \"write_test_facts\"]",
+   "[\"op\", null, \"write_test_facts\", \"strategy:fixed\", \"ok\", \"not_run\", {}, {}]",
+   "[\"decision\", 3, \"disabled\", \"capture_baseline\", null, [], [], []]",
+   "[\"start\", null, \"capture_baseline\"]",
+   "[\"op\", null, \"capture_baseline\", \"strategy:fixed\", \"ok\", \"ready\", {}, {}]",
+   "[\"start\", null, \"design_leaf_tests\"]",
+   "[\"op\", null, \"design_leaf_tests\", \"strategy:fixed\", \"ok\", \"not_run\", {}, {}]",
+   "[\"start\", null, \"seal_contract\"]",
+   "[\"op\", null, \"seal_contract\", \"strategy:fixed\", \"ok\", \"done\", {}, {}]",
+   "[\"start\", null, \"run_agent\"]",
+   "[\"op\", null, \"run_agent\", \"strategy:fixed\", \"ok\", \"completed\", {\"role\": \"implement\"}, {}]",
+   "[\"start\", null, \"save_candidate\"]",
+   "[\"op\", null, \"save_candidate\", \"strategy:fixed\", \"ok\", \"done\", {\"reason\": \"The drafts of the initial author call\"}, {}]",
+   "[\"start\", null, \"compare_behavior\"]",
+   "[\"op\", null, \"compare_behavior\", \"strategy:fixed\", \"ok\", \"checks_passed\", {}, {}]",
+   "[\"start\", null, \"select_candidate\"]",
+   "[\"op\", null, \"select_candidate\", \"strategy:fixed\", \"ok\", \"selected\", {\"candidate_id\": \"candidate-1\", \"reason\": \"no_executed_failures\"}, {}]",
+   "[\"start\", null, \"deliver\"]",
+   "[\"op\", null, \"deliver\", \"strategy:fixed\", \"ok\", \"completed_with_gaps\", {\"reason\": \"no_executed_failures\"}, {\"gaps\": [\"installation_not_passed\"]}]"
+  ],
+  "refused_change_ends_its_batch": [
+   "[\"session\", \"start\"]",
+   "[\"decision\", 1, \"applied\", \"create_workspace\", null, [[\"deliver\", {\"reason\": \"The candidate to deliver\"}, null, false], [\"create_workspace\", {}, null, false]], [], []]",
+   "[\"op\", {\"index\": 0, \"round\": 1}, \"deliver\", \"strategy:controller\", \"blocked\", \"blocked\", {\"reason\": \"The candidate to deliver\"}, {\"reason\": \"No candidate to deliver: save one and compare it first\"}]",
+   "[\"op\", {\"index\": 1, \"round\": 1}, \"create_workspace\", \"strategy:controller\", \"skipped\", \"skipped\", {}, {\"reason\": \"The batch ended before this call ran\"}]",
+   "[\"decision\", 2, \"applied\", \"create_workspace\", null, [[\"create_workspace\", {}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 2}, \"create_workspace\"]",
+   "[\"op\", {\"index\": 0, \"round\": 2}, \"create_workspace\", \"strategy:controller\", \"ok\", \"created\", {}, {}]",
+   "[\"decision\", 3, \"applied\", \"write_test_facts\", null, [[\"write_test_facts\", {}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 3}, \"write_test_facts\"]",
+   "[\"op\", {\"index\": 0, \"round\": 3}, \"write_test_facts\", \"strategy:controller\", \"ok\", \"not_run\", {}, {}]",
+   "[\"decision\", 4, \"applied\", \"capture_baseline\", null, [[\"capture_baseline\", {}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 4}, \"capture_baseline\"]",
+   "[\"op\", {\"index\": 0, \"round\": 4}, \"capture_baseline\", \"strategy:controller\", \"ok\", \"ready\", {}, {}]",
+   "[\"decision\", 5, \"applied\", \"design_leaf_tests\", null, [[\"design_leaf_tests\", {}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 5}, \"design_leaf_tests\"]",
+   "[\"op\", {\"index\": 0, \"round\": 5}, \"design_leaf_tests\", \"strategy:controller\", \"ok\", \"not_run\", {}, {}]",
+   "[\"decision\", 6, \"applied\", \"seal_contract\", null, [[\"seal_contract\", {}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 6}, \"seal_contract\"]",
+   "[\"op\", {\"index\": 0, \"round\": 6}, \"seal_contract\", \"strategy:controller\", \"ok\", \"done\", {}, {}]",
+   "[\"decision\", 7, \"applied\", \"run_agent\", \"initial\", [[\"run_agent\", {\"role\": \"implement\"}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 7}, \"run_agent\"]",
+   "[\"op\", {\"index\": 0, \"round\": 7}, \"run_agent\", \"strategy:controller\", \"ok\", \"completed\", {\"role\": \"implement\"}, {}]",
+   "[\"decision\", 8, \"applied\", \"save_candidate\", \"initial\", [[\"save_candidate\", {\"reason\": \"The drafts of the initial author call\"}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 8}, \"save_candidate\"]",
+   "[\"op\", {\"index\": 0, \"round\": 8}, \"save_candidate\", \"strategy:controller\", \"ok\", \"done\", {\"reason\": \"The drafts of the initial author call\"}, {}]",
+   "[\"decision\", 9, \"applied\", \"compare_behavior\", \"verify\", [[\"compare_behavior\", {}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 9}, \"compare_behavior\"]",
+   "[\"op\", {\"index\": 0, \"round\": 9}, \"compare_behavior\", \"strategy:controller\", \"ok\", \"checks_passed\", {}, {}]",
+   "[\"decision\", 10, \"applied\", \"select_candidate\", \"deliver\", [[\"select_candidate\", {\"candidate_id\": \"candidate-1\", \"reason\": \"no_executed_failures\"}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 10}, \"select_candidate\"]",
+   "[\"op\", {\"index\": 0, \"round\": 10}, \"select_candidate\", \"strategy:controller\", \"ok\", \"selected\", {\"candidate_id\": \"candidate-1\", \"reason\": \"no_executed_failures\"}, {}]",
+   "[\"decision\", 11, \"applied\", \"deliver\", \"deliver\", [[\"deliver\", {\"reason\": \"no_executed_failures\"}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 11}, \"deliver\"]",
+   "[\"op\", {\"index\": 0, \"round\": 11}, \"deliver\", \"strategy:controller\", \"ok\", \"completed_with_gaps\", {\"reason\": \"no_executed_failures\"}, {\"gaps\": [\"installation_not_passed\"]}]"
+  ],
+  "refused_look": [
+   "[\"session\", \"start\"]",
+   "[\"decision\", 1, \"applied\", \"create_workspace\", null, [[\"get_knowledge\", {\"capability_id\": \"core\"}, null, false], [\"create_workspace\", {}, null, false], [\"write_test_facts\", {}, null, false], [\"capture_baseline\", {}, null, false], [\"design_leaf_tests\", {}, null, false], [\"seal_contract\", {}, null, false]], [], []]",
+   "[\"op\", {\"index\": 0, \"round\": 1}, \"get_knowledge\", \"strategy:controller\", \"blocked\", \"blocked\", {\"capability_id\": \"core\"}, {\"reason\": \"The job has no frozen knowledge yet: it is written when the contract is sealed\"}]",
+   "[\"op\", {\"index\": 1, \"round\": 1}, \"create_workspace\", \"strategy:controller\", \"skipped\", \"skipped\", {}, {\"reason\": \"The batch ended before this call ran\"}]",
+   "[\"op\", {\"index\": 2, \"round\": 1}, \"write_test_facts\", \"strategy:controller\", \"skipped\", \"skipped\", {}, {\"reason\": \"The batch ended before this call ran\"}]",
+   "[\"op\", {\"index\": 3, \"round\": 1}, \"capture_baseline\", \"strategy:controller\", \"skipped\", \"skipped\", {}, {\"reason\": \"The batch ended before this call ran\"}]",
+   "[\"op\", {\"index\": 4, \"round\": 1}, \"design_leaf_tests\", \"strategy:controller\", \"skipped\", \"skipped\", {}, {\"reason\": \"The batch ended before this call ran\"}]",
+   "[\"op\", {\"index\": 5, \"round\": 1}, \"seal_contract\", \"strategy:controller\", \"skipped\", \"skipped\", {}, {\"reason\": \"The batch ended before this call ran\"}]",
+   "[\"decision\", 2, \"applied\", \"create_workspace\", null, [[\"create_workspace\", {}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 2}, \"create_workspace\"]",
+   "[\"op\", {\"index\": 0, \"round\": 2}, \"create_workspace\", \"strategy:controller\", \"ok\", \"created\", {}, {}]",
+   "[\"decision\", 3, \"applied\", \"write_test_facts\", null, [[\"write_test_facts\", {}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 3}, \"write_test_facts\"]",
+   "[\"op\", {\"index\": 0, \"round\": 3}, \"write_test_facts\", \"strategy:controller\", \"ok\", \"not_run\", {}, {}]",
+   "[\"decision\", 4, \"applied\", \"capture_baseline\", null, [[\"capture_baseline\", {}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 4}, \"capture_baseline\"]",
+   "[\"op\", {\"index\": 0, \"round\": 4}, \"capture_baseline\", \"strategy:controller\", \"ok\", \"ready\", {}, {}]",
+   "[\"decision\", 5, \"applied\", \"design_leaf_tests\", null, [[\"design_leaf_tests\", {}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 5}, \"design_leaf_tests\"]",
+   "[\"op\", {\"index\": 0, \"round\": 5}, \"design_leaf_tests\", \"strategy:controller\", \"ok\", \"not_run\", {}, {}]",
+   "[\"decision\", 6, \"applied\", \"seal_contract\", null, [[\"seal_contract\", {}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 6}, \"seal_contract\"]",
+   "[\"op\", {\"index\": 0, \"round\": 6}, \"seal_contract\", \"strategy:controller\", \"ok\", \"done\", {}, {}]",
+   "[\"decision\", 7, \"applied\", \"run_agent\", \"initial\", [[\"run_agent\", {\"role\": \"implement\"}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 7}, \"run_agent\"]",
+   "[\"op\", {\"index\": 0, \"round\": 7}, \"run_agent\", \"strategy:controller\", \"ok\", \"completed\", {\"role\": \"implement\"}, {}]",
+   "[\"decision\", 8, \"applied\", \"save_candidate\", \"initial\", [[\"save_candidate\", {\"reason\": \"The drafts of the initial author call\"}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 8}, \"save_candidate\"]",
+   "[\"op\", {\"index\": 0, \"round\": 8}, \"save_candidate\", \"strategy:controller\", \"ok\", \"done\", {\"reason\": \"The drafts of the initial author call\"}, {}]",
+   "[\"decision\", 9, \"applied\", \"compare_behavior\", \"verify\", [[\"compare_behavior\", {}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 9}, \"compare_behavior\"]",
+   "[\"op\", {\"index\": 0, \"round\": 9}, \"compare_behavior\", \"strategy:controller\", \"ok\", \"checks_passed\", {}, {}]",
+   "[\"decision\", 10, \"applied\", \"select_candidate\", \"deliver\", [[\"select_candidate\", {\"candidate_id\": \"candidate-1\", \"reason\": \"no_executed_failures\"}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 10}, \"select_candidate\"]",
+   "[\"op\", {\"index\": 0, \"round\": 10}, \"select_candidate\", \"strategy:controller\", \"ok\", \"selected\", {\"candidate_id\": \"candidate-1\", \"reason\": \"no_executed_failures\"}, {}]",
+   "[\"decision\", 11, \"applied\", \"deliver\", \"deliver\", [[\"deliver\", {\"reason\": \"no_executed_failures\"}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 11}, \"deliver\"]",
+   "[\"op\", {\"index\": 0, \"round\": 11}, \"deliver\", \"strategy:controller\", \"ok\", \"completed_with_gaps\", {\"reason\": \"no_executed_failures\"}, {\"gaps\": [\"installation_not_passed\"]}]"
+  ],
+  "repairs": [
+   "[\"session\", \"start\"]",
+   "[\"decision\", 1, \"applied\", \"create_workspace\", null, [[\"create_workspace\", {}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 1}, \"create_workspace\"]",
+   "[\"op\", {\"index\": 0, \"round\": 1}, \"create_workspace\", \"strategy:controller\", \"ok\", \"created\", {}, {}]",
+   "[\"decision\", 2, \"applied\", \"write_test_facts\", null, [[\"write_test_facts\", {}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 2}, \"write_test_facts\"]",
+   "[\"op\", {\"index\": 0, \"round\": 2}, \"write_test_facts\", \"strategy:controller\", \"ok\", \"not_run\", {}, {}]",
+   "[\"decision\", 3, \"applied\", \"capture_baseline\", null, [[\"capture_baseline\", {}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 3}, \"capture_baseline\"]",
+   "[\"op\", {\"index\": 0, \"round\": 3}, \"capture_baseline\", \"strategy:controller\", \"ok\", \"ready\", {}, {}]",
+   "[\"decision\", 4, \"applied\", \"design_leaf_tests\", null, [[\"design_leaf_tests\", {}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 4}, \"design_leaf_tests\"]",
+   "[\"op\", {\"index\": 0, \"round\": 4}, \"design_leaf_tests\", \"strategy:controller\", \"ok\", \"not_run\", {}, {}]",
+   "[\"decision\", 5, \"applied\", \"seal_contract\", null, [[\"seal_contract\", {}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 5}, \"seal_contract\"]",
+   "[\"op\", {\"index\": 0, \"round\": 5}, \"seal_contract\", \"strategy:controller\", \"ok\", \"done\", {}, {}]",
+   "[\"decision\", 6, \"applied\", \"run_agent\", \"initial\", [[\"run_agent\", {\"role\": \"implement\"}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 6}, \"run_agent\"]",
+   "[\"op\", {\"index\": 0, \"round\": 6}, \"run_agent\", \"strategy:controller\", \"ok\", \"completed\", {\"role\": \"implement\"}, {}]",
+   "[\"decision\", 7, \"applied\", \"save_candidate\", \"initial\", [[\"save_candidate\", {\"reason\": \"The drafts of the initial author call\"}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 7}, \"save_candidate\"]",
+   "[\"op\", {\"index\": 0, \"round\": 7}, \"save_candidate\", \"strategy:controller\", \"ok\", \"done\", {\"reason\": \"The drafts of the initial author call\"}, {}]",
+   "[\"decision\", 8, \"applied\", \"compare_behavior\", \"verify\", [[\"compare_behavior\", {}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 8}, \"compare_behavior\"]",
+   "[\"op\", {\"index\": 0, \"round\": 8}, \"compare_behavior\", \"strategy:controller\", \"ok\", \"regressed\", {}, {}]",
+   "[\"decision\", 9, \"applied\", \"run_agent\", \"behavior_repair\", [[\"run_agent\", {\"role\": \"repair\"}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 9}, \"run_agent\"]",
+   "[\"op\", {\"index\": 0, \"round\": 9}, \"run_agent\", \"strategy:controller\", \"ok\", \"completed\", {\"role\": \"repair\"}, {}]",
+   "[\"decision\", 10, \"applied\", \"save_candidate\", \"behavior_repair\", [[\"save_candidate\", {\"reason\": \"The drafts of the behavior_repair author call\"}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 10}, \"save_candidate\"]",
+   "[\"op\", {\"index\": 0, \"round\": 10}, \"save_candidate\", \"strategy:controller\", \"ok\", \"done\", {\"reason\": \"The drafts of the behavior_repair author call\"}, {}]",
+   "[\"decision\", 11, \"applied\", \"compare_behavior\", \"verify\", [[\"compare_behavior\", {\"check_names\": [\"check-1\", \"check-2\"]}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 11}, \"compare_behavior\"]",
+   "[\"op\", {\"index\": 0, \"round\": 11}, \"compare_behavior\", \"strategy:controller\", \"ok\", \"checks_passed\", {\"check_names\": [\"check-1\", \"check-2\"]}, {}]",
+   "[\"decision\", 12, \"applied\", \"select_candidate\", \"deliver\", [[\"select_candidate\", {\"candidate_id\": \"candidate-2\", \"reason\": \"no_executed_failures\"}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 12}, \"select_candidate\"]",
+   "[\"op\", {\"index\": 0, \"round\": 12}, \"select_candidate\", \"strategy:controller\", \"ok\", \"selected\", {\"candidate_id\": \"candidate-2\", \"reason\": \"no_executed_failures\"}, {}]",
+   "[\"decision\", 13, \"applied\", \"deliver\", \"deliver\", [[\"deliver\", {\"reason\": \"no_executed_failures\"}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 13}, \"deliver\"]",
+   "[\"op\", {\"index\": 0, \"round\": 13}, \"deliver\", \"strategy:controller\", \"ok\", \"completed_with_gaps\", {\"reason\": \"no_executed_failures\"}, {\"gaps\": [\"installation_not_passed\"]}]"
+  ],
+  "request_ids": [
+   "[\"session\", \"start\"]",
+   "[\"decision\", 1, \"applied\", \"create_workspace\", null, [[\"create_workspace\", {}, \"env\", false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 1}, \"create_workspace\"]",
+   "[\"op\", {\"index\": 0, \"round\": 1}, \"create_workspace\", \"strategy:controller\", \"ok\", \"created\", {}, {}]",
+   "[\"decision\", 2, \"applied\", \"write_test_facts\", null, [[\"create_workspace\", {}, \"env\", false], [\"write_test_facts\", {}, null, false]], [], []]",
+   "[\"op\", {\"index\": 0, \"round\": 2}, \"create_workspace\", \"strategy:controller\", \"skipped\", \"skipped\", {}, {\"reason\": \"Request id env already names a recorded create_workspace (status ok); nothing ran again. Its result is the operation's: get_operation_status shows it\"}]",
+   "[\"op\", {\"index\": 1, \"round\": 2}, \"write_test_facts\", \"strategy:controller\", \"skipped\", \"skipped\", {}, {\"reason\": \"The batch ended before this call ran\"}]",
+   "[\"decision\", 3, \"applied\", \"write_test_facts\", null, [[\"get_run_state\", {}, \"env\", false]], [], []]",
+   "[\"op\", {\"index\": 0, \"round\": 3}, \"get_run_state\", \"strategy:controller\", \"invalid\", \"invalid\", {}, {\"reason\": \"Request id env already names another call (create_workspace with its own parameters); use a new request id\"}]",
+   "[\"decision\", 4, \"applied\", \"write_test_facts\", null, [[\"write_test_facts\", {}, \"facts\", false]], [[\"capture_baseline\", \"invalid\"]], [\"call 2 (capture_baseline): request_id facts names an earlier call of this answer\"]]",
+   "[\"start\", {\"index\": 0, \"round\": 4}, \"write_test_facts\"]",
+   "[\"op\", {\"index\": 0, \"round\": 4}, \"write_test_facts\", \"strategy:controller\", \"ok\", \"not_run\", {}, {}]",
+   "[\"op\", {\"index\": 1, \"round\": 4}, \"capture_baseline\", \"strategy:controller\", \"invalid\", \"invalid\", {}, {\"reason\": \"call 2 (capture_baseline): request_id facts names an earlier call of this answer\"}]",
+   "[\"decision\", 5, \"invalid\", \"capture_baseline\", null, [], [[\"write_test_facts\", \"invalid\"]], [\"call 1 (write_test_facts): request_id is 1 to 100 letters, digits, - or _ and does not start with op-\"]]",
+   "[\"op\", {\"index\": 0, \"round\": 5}, \"write_test_facts\", \"strategy:controller\", \"invalid\", \"invalid\", {}, {\"reason\": \"call 1 (write_test_facts): request_id is 1 to 100 letters, digits, - or _ and does not start with op-\"}]",
+   "[\"start\", null, \"capture_baseline\"]",
+   "[\"op\", null, \"capture_baseline\", \"strategy:fixed\", \"ok\", \"ready\", {}, {}]",
+   "[\"decision\", 6, \"applied\", \"design_leaf_tests\", null, [[\"design_leaf_tests\", {}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 6}, \"design_leaf_tests\"]",
+   "[\"op\", {\"index\": 0, \"round\": 6}, \"design_leaf_tests\", \"strategy:controller\", \"ok\", \"not_run\", {}, {}]",
+   "[\"decision\", 7, \"applied\", \"seal_contract\", null, [[\"seal_contract\", {}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 7}, \"seal_contract\"]",
+   "[\"op\", {\"index\": 0, \"round\": 7}, \"seal_contract\", \"strategy:controller\", \"ok\", \"done\", {}, {}]",
+   "[\"decision\", 8, \"applied\", \"run_agent\", \"initial\", [[\"run_agent\", {\"role\": \"implement\"}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 8}, \"run_agent\"]",
+   "[\"op\", {\"index\": 0, \"round\": 8}, \"run_agent\", \"strategy:controller\", \"ok\", \"completed\", {\"role\": \"implement\"}, {}]",
+   "[\"decision\", 9, \"applied\", \"save_candidate\", \"initial\", [[\"save_candidate\", {\"reason\": \"The drafts of the initial author call\"}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 9}, \"save_candidate\"]",
+   "[\"op\", {\"index\": 0, \"round\": 9}, \"save_candidate\", \"strategy:controller\", \"ok\", \"done\", {\"reason\": \"The drafts of the initial author call\"}, {}]",
+   "[\"decision\", 10, \"applied\", \"compare_behavior\", \"verify\", [[\"compare_behavior\", {}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 10}, \"compare_behavior\"]",
+   "[\"op\", {\"index\": 0, \"round\": 10}, \"compare_behavior\", \"strategy:controller\", \"ok\", \"checks_passed\", {}, {}]",
+   "[\"decision\", 11, \"applied\", \"select_candidate\", \"deliver\", [[\"select_candidate\", {\"candidate_id\": \"candidate-1\", \"reason\": \"no_executed_failures\"}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 11}, \"select_candidate\"]",
+   "[\"op\", {\"index\": 0, \"round\": 11}, \"select_candidate\", \"strategy:controller\", \"ok\", \"selected\", {\"candidate_id\": \"candidate-1\", \"reason\": \"no_executed_failures\"}, {}]",
+   "[\"decision\", 12, \"applied\", \"deliver\", \"deliver\", [[\"deliver\", {\"reason\": \"no_executed_failures\"}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 12}, \"deliver\"]",
+   "[\"op\", {\"index\": 0, \"round\": 12}, \"deliver\", \"strategy:controller\", \"ok\", \"completed_with_gaps\", {\"reason\": \"no_executed_failures\"}, {\"gaps\": [\"installation_not_passed\"]}]"
+  ],
+  "restores_compared_files": [
+   "[\"session\", \"start\"]",
+   "[\"decision\", 1, \"applied\", \"create_workspace\", null, [[\"create_workspace\", {}, null, false], [\"write_test_facts\", {}, null, false], [\"capture_baseline\", {}, null, false], [\"design_leaf_tests\", {}, null, false], [\"seal_contract\", {}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 1}, \"create_workspace\"]",
+   "[\"op\", {\"index\": 0, \"round\": 1}, \"create_workspace\", \"strategy:controller\", \"ok\", \"created\", {}, {}]",
+   "[\"start\", {\"index\": 1, \"round\": 1}, \"write_test_facts\"]",
+   "[\"op\", {\"index\": 1, \"round\": 1}, \"write_test_facts\", \"strategy:controller\", \"ok\", \"not_run\", {}, {}]",
+   "[\"start\", {\"index\": 2, \"round\": 1}, \"capture_baseline\"]",
+   "[\"op\", {\"index\": 2, \"round\": 1}, \"capture_baseline\", \"strategy:controller\", \"ok\", \"ready\", {}, {}]",
+   "[\"start\", {\"index\": 3, \"round\": 1}, \"design_leaf_tests\"]",
+   "[\"op\", {\"index\": 3, \"round\": 1}, \"design_leaf_tests\", \"strategy:controller\", \"ok\", \"not_run\", {}, {}]",
+   "[\"start\", {\"index\": 4, \"round\": 1}, \"seal_contract\"]",
+   "[\"op\", {\"index\": 4, \"round\": 1}, \"seal_contract\", \"strategy:controller\", \"ok\", \"done\", {}, {}]",
+   "[\"decision\", 2, \"applied\", \"run_agent\", \"initial\", [[\"run_agent\", {\"role\": \"implement\"}, null, false], [\"save_candidate\", {\"reason\": \"An implementation\"}, null, false], [\"compare_behavior\", {}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 2}, \"run_agent\"]",
+   "[\"op\", {\"index\": 0, \"round\": 2}, \"run_agent\", \"strategy:controller\", \"ok\", \"completed\", {\"role\": \"implement\"}, {}]",
+   "[\"start\", {\"index\": 1, \"round\": 2}, \"save_candidate\"]",
+   "[\"op\", {\"index\": 1, \"round\": 2}, \"save_candidate\", \"strategy:controller\", \"ok\", \"done\", {\"reason\": \"An implementation\"}, {}]",
+   "[\"start\", {\"index\": 2, \"round\": 2}, \"compare_behavior\"]",
+   "[\"op\", {\"index\": 2, \"round\": 2}, \"compare_behavior\", \"strategy:controller\", \"ok\", \"checks_passed\", {}, {}]",
+   "[\"decision\", 3, \"applied\", \"select_candidate\", \"deliver\", [[\"run_agent\", {\"role\": \"repair\"}, null, false], [\"save_candidate\", {\"reason\": \"An implementation\"}, null, false], [\"compare_behavior\", {}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 3}, \"run_agent\"]",
+   "[\"op\", {\"index\": 0, \"round\": 3}, \"run_agent\", \"strategy:controller\", \"ok\", \"completed\", {\"role\": \"repair\"}, {}]",
+   "[\"start\", {\"index\": 1, \"round\": 3}, \"save_candidate\"]",
+   "[\"op\", {\"index\": 1, \"round\": 3}, \"save_candidate\", \"strategy:controller\", \"ok\", \"done\", {\"reason\": \"An implementation\"}, {}]",
+   "[\"start\", {\"index\": 2, \"round\": 3}, \"compare_behavior\"]",
+   "[\"op\", {\"index\": 2, \"round\": 3}, \"compare_behavior\", \"strategy:controller\", \"ok\", \"regressed\", {}, {}]",
+   "[\"decision\", 4, \"applied\", \"run_agent\", \"behavior_repair\", [[\"restore_candidate\", {\"candidate_id\": \"candidate-1\", \"reason\": \"Back\"}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 4}, \"restore_candidate\"]",
+   "[\"op\", {\"index\": 0, \"round\": 4}, \"restore_candidate\", \"strategy:controller\", \"ok\", \"done\", {\"candidate_id\": \"candidate-1\", \"reason\": \"Back\"}, {}]",
+   "[\"decision\", 5, \"applied\", \"compare_behavior\", \"verify\", [[\"compare_behavior\", {}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 5}, \"compare_behavior\"]",
+   "[\"op\", {\"index\": 0, \"round\": 5}, \"compare_behavior\", \"strategy:controller\", \"ok\", \"checks_passed\", {}, {}]",
+   "[\"decision\", 6, \"applied\", \"select_candidate\", \"deliver\", [[\"select_candidate\", {\"candidate_id\": \"candidate-3\", \"reason\": \"no_executed_failures\"}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 6}, \"select_candidate\"]",
+   "[\"op\", {\"index\": 0, \"round\": 6}, \"select_candidate\", \"strategy:controller\", \"ok\", \"selected\", {\"candidate_id\": \"candidate-3\", \"reason\": \"no_executed_failures\"}, {}]",
+   "[\"decision\", 7, \"applied\", \"deliver\", \"deliver\", [[\"deliver\", {\"reason\": \"no_executed_failures\"}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 7}, \"deliver\"]",
+   "[\"op\", {\"index\": 0, \"round\": 7}, \"deliver\", \"strategy:controller\", \"ok\", \"completed_with_gaps\", {\"reason\": \"no_executed_failures\"}, {\"gaps\": [\"installation_not_passed\"]}]"
+  ],
+  "restores_over_drafts": [
+   "[\"session\", \"start\"]",
+   "[\"decision\", 1, \"applied\", \"create_workspace\", null, [[\"create_workspace\", {}, null, false], [\"write_test_facts\", {}, null, false], [\"capture_baseline\", {}, null, false], [\"design_leaf_tests\", {}, null, false], [\"seal_contract\", {}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 1}, \"create_workspace\"]",
+   "[\"op\", {\"index\": 0, \"round\": 1}, \"create_workspace\", \"strategy:controller\", \"ok\", \"created\", {}, {}]",
+   "[\"start\", {\"index\": 1, \"round\": 1}, \"write_test_facts\"]",
+   "[\"op\", {\"index\": 1, \"round\": 1}, \"write_test_facts\", \"strategy:controller\", \"ok\", \"not_run\", {}, {}]",
+   "[\"start\", {\"index\": 2, \"round\": 1}, \"capture_baseline\"]",
+   "[\"op\", {\"index\": 2, \"round\": 1}, \"capture_baseline\", \"strategy:controller\", \"ok\", \"ready\", {}, {}]",
+   "[\"start\", {\"index\": 3, \"round\": 1}, \"design_leaf_tests\"]",
+   "[\"op\", {\"index\": 3, \"round\": 1}, \"design_leaf_tests\", \"strategy:controller\", \"ok\", \"not_run\", {}, {}]",
+   "[\"start\", {\"index\": 4, \"round\": 1}, \"seal_contract\"]",
+   "[\"op\", {\"index\": 4, \"round\": 1}, \"seal_contract\", \"strategy:controller\", \"ok\", \"done\", {}, {}]",
+   "[\"decision\", 2, \"applied\", \"run_agent\", \"initial\", [[\"run_agent\", {\"role\": \"implement\"}, null, false], [\"save_candidate\", {\"reason\": \"An implementation\"}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 2}, \"run_agent\"]",
+   "[\"op\", {\"index\": 0, \"round\": 2}, \"run_agent\", \"strategy:controller\", \"ok\", \"completed\", {\"role\": \"implement\"}, {}]",
+   "[\"start\", {\"index\": 1, \"round\": 2}, \"save_candidate\"]",
+   "[\"op\", {\"index\": 1, \"round\": 2}, \"save_candidate\", \"strategy:controller\", \"ok\", \"done\", {\"reason\": \"An implementation\"}, {}]",
+   "[\"decision\", 3, \"applied\", \"compare_behavior\", \"verify\", [[\"run_agent\", {\"role\": \"optimize\"}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 3}, \"run_agent\"]",
+   "[\"op\", {\"index\": 0, \"round\": 3}, \"run_agent\", \"strategy:controller\", \"ok\", \"completed\", {\"role\": \"optimize\"}, {}]",
+   "[\"decision\", 4, \"applied\", \"save_candidate\", \"verify\", [[\"restore_candidate\", {\"candidate_id\": \"candidate-1\", \"reason\": \"Back\"}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 4}, \"restore_candidate\"]",
+   "[\"op\", {\"index\": 0, \"round\": 4}, \"restore_candidate\", \"strategy:controller\", \"ok\", \"done\", {\"candidate_id\": \"candidate-1\", \"reason\": \"Back\"}, {}]",
+   "[\"decision\", 5, \"applied\", \"compare_behavior\", \"verify\", [[\"compare_behavior\", {}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 5}, \"compare_behavior\"]",
+   "[\"op\", {\"index\": 0, \"round\": 5}, \"compare_behavior\", \"strategy:controller\", \"ok\", \"checks_passed\", {}, {}]",
+   "[\"decision\", 6, \"applied\", \"select_candidate\", \"deliver\", [[\"select_candidate\", {\"candidate_id\": \"candidate-2\", \"reason\": \"no_executed_failures\"}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 6}, \"select_candidate\"]",
+   "[\"op\", {\"index\": 0, \"round\": 6}, \"select_candidate\", \"strategy:controller\", \"ok\", \"selected\", {\"candidate_id\": \"candidate-2\", \"reason\": \"no_executed_failures\"}, {}]",
+   "[\"decision\", 7, \"applied\", \"deliver\", \"deliver\", [[\"deliver\", {\"reason\": \"no_executed_failures\"}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 7}, \"deliver\"]",
+   "[\"op\", {\"index\": 0, \"round\": 7}, \"deliver\", \"strategy:controller\", \"ok\", \"completed_with_gaps\", {\"reason\": \"no_executed_failures\"}, {\"gaps\": [\"installation_not_passed\"]}]"
+  ],
+  "rounds_of_looks": [
+   "[\"session\", \"start\"]",
+   "[\"decision\", 1, \"applied\", \"create_workspace\", null, [[\"get_run_state\", {}, null, false], [\"evaluate_acceptance\", {}, null, false]], [], []]",
+   "[\"op\", {\"index\": 0, \"round\": 1}, \"get_run_state\", \"strategy:controller\", \"ok\", \"ok\", {}, {}]",
+   "[\"op\", {\"index\": 1, \"round\": 1}, \"evaluate_acceptance\", \"strategy:controller\", \"blocked\", \"blocked\", {}, {\"reason\": \"Create the job's workspace first (create_workspace)\"}]",
+   "[\"decision\", 2, \"applied\", \"create_workspace\", null, [[\"get_run_state\", {}, null, false], [\"evaluate_acceptance\", {}, null, false]], [], []]",
+   "[\"op\", {\"index\": 0, \"round\": 2}, \"get_run_state\", \"strategy:controller\", \"ok\", \"ok\", {}, {}]",
+   "[\"op\", {\"index\": 1, \"round\": 2}, \"evaluate_acceptance\", \"strategy:controller\", \"blocked\", \"blocked\", {}, {\"reason\": \"Create the job's workspace first (create_workspace)\"}]",
+   "[\"decision\", 3, \"disabled\", \"create_workspace\", null, [], [], []]",
+   "[\"start\", null, \"create_workspace\"]",
+   "[\"op\", null, \"create_workspace\", \"strategy:fixed\", \"ok\", \"created\", {}, {}]",
+   "[\"start\", null, \"write_test_facts\"]",
+   "[\"op\", null, \"write_test_facts\", \"strategy:fixed\", \"ok\", \"not_run\", {}, {}]",
+   "[\"start\", null, \"capture_baseline\"]",
+   "[\"op\", null, \"capture_baseline\", \"strategy:fixed\", \"ok\", \"ready\", {}, {}]",
+   "[\"start\", null, \"design_leaf_tests\"]",
+   "[\"op\", null, \"design_leaf_tests\", \"strategy:fixed\", \"ok\", \"not_run\", {}, {}]",
+   "[\"start\", null, \"seal_contract\"]",
+   "[\"op\", null, \"seal_contract\", \"strategy:fixed\", \"ok\", \"done\", {}, {}]",
+   "[\"start\", null, \"run_agent\"]",
+   "[\"op\", null, \"run_agent\", \"strategy:fixed\", \"ok\", \"completed\", {\"role\": \"implement\"}, {}]",
+   "[\"start\", null, \"save_candidate\"]",
+   "[\"op\", null, \"save_candidate\", \"strategy:fixed\", \"ok\", \"done\", {\"reason\": \"The drafts of the initial author call\"}, {}]",
+   "[\"start\", null, \"compare_behavior\"]",
+   "[\"op\", null, \"compare_behavior\", \"strategy:fixed\", \"ok\", \"checks_passed\", {}, {}]",
+   "[\"start\", null, \"select_candidate\"]",
+   "[\"op\", null, \"select_candidate\", \"strategy:fixed\", \"ok\", \"selected\", {\"candidate_id\": \"candidate-1\", \"reason\": \"no_executed_failures\"}, {}]",
+   "[\"start\", null, \"deliver\"]",
+   "[\"op\", null, \"deliver\", \"strategy:fixed\", \"ok\", \"completed_with_gaps\", {\"reason\": \"no_executed_failures\"}, {\"gaps\": [\"installation_not_passed\"]}]"
+  ],
+  "runs_checks": [
+   "[\"session\", \"start\"]",
+   "[\"decision\", 1, \"applied\", \"create_workspace\", null, [[\"create_workspace\", {}, null, false], [\"write_test_facts\", {}, null, false], [\"capture_baseline\", {}, null, false], [\"design_leaf_tests\", {}, null, false], [\"seal_contract\", {}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 1}, \"create_workspace\"]",
+   "[\"op\", {\"index\": 0, \"round\": 1}, \"create_workspace\", \"strategy:controller\", \"ok\", \"created\", {}, {}]",
+   "[\"start\", {\"index\": 1, \"round\": 1}, \"write_test_facts\"]",
+   "[\"op\", {\"index\": 1, \"round\": 1}, \"write_test_facts\", \"strategy:controller\", \"ok\", \"not_run\", {}, {}]",
+   "[\"start\", {\"index\": 2, \"round\": 1}, \"capture_baseline\"]",
+   "[\"op\", {\"index\": 2, \"round\": 1}, \"capture_baseline\", \"strategy:controller\", \"ok\", \"ready\", {}, {}]",
+   "[\"start\", {\"index\": 3, \"round\": 1}, \"design_leaf_tests\"]",
+   "[\"op\", {\"index\": 3, \"round\": 1}, \"design_leaf_tests\", \"strategy:controller\", \"ok\", \"not_run\", {}, {}]",
+   "[\"start\", {\"index\": 4, \"round\": 1}, \"seal_contract\"]",
+   "[\"op\", {\"index\": 4, \"round\": 1}, \"seal_contract\", \"strategy:controller\", \"ok\", \"done\", {}, {}]",
+   "[\"decision\", 2, \"applied\", \"run_agent\", \"initial\", [[\"run_agent\", {\"role\": \"implement\"}, null, false], [\"save_candidate\", {\"reason\": \"An implementation\"}, null, false], [\"run_checks\", {}, null, false], [\"compare_behavior\", {}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 2}, \"run_agent\"]",
+   "[\"op\", {\"index\": 0, \"round\": 2}, \"run_agent\", \"strategy:controller\", \"ok\", \"completed\", {\"role\": \"implement\"}, {}]",
+   "[\"start\", {\"index\": 1, \"round\": 2}, \"save_candidate\"]",
+   "[\"op\", {\"index\": 1, \"round\": 2}, \"save_candidate\", \"strategy:controller\", \"ok\", \"done\", {\"reason\": \"An implementation\"}, {}]",
+   "[\"start\", {\"index\": 2, \"round\": 2}, \"run_checks\"]",
+   "[\"op\", {\"index\": 2, \"round\": 2}, \"run_checks\", \"strategy:controller\", \"ok\", \"passed\", {}, {}]",
+   "[\"start\", {\"index\": 3, \"round\": 2}, \"compare_behavior\"]",
+   "[\"op\", {\"index\": 3, \"round\": 2}, \"compare_behavior\", \"strategy:controller\", \"ok\", \"checks_passed\", {}, {}]",
+   "[\"decision\", 3, \"applied\", \"select_candidate\", \"deliver\", [[\"select_candidate\", {\"candidate_id\": \"candidate-1\", \"reason\": \"no_executed_failures\"}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 3}, \"select_candidate\"]",
+   "[\"op\", {\"index\": 0, \"round\": 3}, \"select_candidate\", \"strategy:controller\", \"ok\", \"selected\", {\"candidate_id\": \"candidate-1\", \"reason\": \"no_executed_failures\"}, {}]",
+   "[\"decision\", 4, \"applied\", \"deliver\", \"deliver\", [[\"deliver\", {\"reason\": \"no_executed_failures\"}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 4}, \"deliver\"]",
+   "[\"op\", {\"index\": 0, \"round\": 4}, \"deliver\", \"strategy:controller\", \"ok\", \"completed_with_gaps\", {\"reason\": \"no_executed_failures\"}, {\"gaps\": [\"installation_not_passed\"]}]"
+  ],
+  "saves_unchanged_drafts": [
+   "[\"session\", \"start\"]",
+   "[\"decision\", 1, \"applied\", \"create_workspace\", null, [[\"create_workspace\", {}, null, false], [\"write_test_facts\", {}, null, false], [\"capture_baseline\", {}, null, false], [\"design_leaf_tests\", {}, null, false], [\"seal_contract\", {}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 1}, \"create_workspace\"]",
+   "[\"op\", {\"index\": 0, \"round\": 1}, \"create_workspace\", \"strategy:controller\", \"ok\", \"created\", {}, {}]",
+   "[\"start\", {\"index\": 1, \"round\": 1}, \"write_test_facts\"]",
+   "[\"op\", {\"index\": 1, \"round\": 1}, \"write_test_facts\", \"strategy:controller\", \"ok\", \"not_run\", {}, {}]",
+   "[\"start\", {\"index\": 2, \"round\": 1}, \"capture_baseline\"]",
+   "[\"op\", {\"index\": 2, \"round\": 1}, \"capture_baseline\", \"strategy:controller\", \"ok\", \"ready\", {}, {}]",
+   "[\"start\", {\"index\": 3, \"round\": 1}, \"design_leaf_tests\"]",
+   "[\"op\", {\"index\": 3, \"round\": 1}, \"design_leaf_tests\", \"strategy:controller\", \"ok\", \"not_run\", {}, {}]",
+   "[\"start\", {\"index\": 4, \"round\": 1}, \"seal_contract\"]",
+   "[\"op\", {\"index\": 4, \"round\": 1}, \"seal_contract\", \"strategy:controller\", \"ok\", \"done\", {}, {}]",
+   "[\"decision\", 2, \"applied\", \"run_agent\", \"initial\", [[\"run_agent\", {\"role\": \"implement\"}, null, false], [\"save_candidate\", {\"reason\": \"An implementation\"}, null, false], [\"compare_behavior\", {}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 2}, \"run_agent\"]",
+   "[\"op\", {\"index\": 0, \"round\": 2}, \"run_agent\", \"strategy:controller\", \"ok\", \"completed\", {\"role\": \"implement\"}, {}]",
+   "[\"start\", {\"index\": 1, \"round\": 2}, \"save_candidate\"]",
+   "[\"op\", {\"index\": 1, \"round\": 2}, \"save_candidate\", \"strategy:controller\", \"ok\", \"done\", {\"reason\": \"An implementation\"}, {}]",
+   "[\"start\", {\"index\": 2, \"round\": 2}, \"compare_behavior\"]",
+   "[\"op\", {\"index\": 2, \"round\": 2}, \"compare_behavior\", \"strategy:controller\", \"ok\", \"checks_passed\", {}, {}]",
+   "[\"decision\", 3, \"applied\", \"select_candidate\", \"deliver\", [[\"run_agent\", {\"role\": \"repair\"}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 3}, \"run_agent\"]",
+   "[\"op\", {\"index\": 0, \"round\": 3}, \"run_agent\", \"strategy:controller\", \"ok\", \"completed\", {\"role\": \"repair\"}, {}]",
+   "[\"decision\", 4, \"applied\", \"save_candidate\", \"deliver\", [[\"save_candidate\", {\"reason\": \"An implementation\"}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 4}, \"save_candidate\"]",
+   "[\"op\", {\"index\": 0, \"round\": 4}, \"save_candidate\", \"strategy:controller\", \"ok\", \"done\", {\"reason\": \"An implementation\"}, {}]",
+   "[\"decision\", 5, \"applied\", \"compare_behavior\", \"verify\", [[\"compare_behavior\", {}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 5}, \"compare_behavior\"]",
+   "[\"op\", {\"index\": 0, \"round\": 5}, \"compare_behavior\", \"strategy:controller\", \"ok\", \"checks_passed\", {}, {}]",
+   "[\"decision\", 6, \"applied\", \"select_candidate\", \"deliver\", [[\"select_candidate\", {\"candidate_id\": \"candidate-2\", \"reason\": \"no_executed_failures\"}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 6}, \"select_candidate\"]",
+   "[\"op\", {\"index\": 0, \"round\": 6}, \"select_candidate\", \"strategy:controller\", \"ok\", \"selected\", {\"candidate_id\": \"candidate-2\", \"reason\": \"no_executed_failures\"}, {}]",
+   "[\"decision\", 7, \"applied\", \"deliver\", \"deliver\", [[\"deliver\", {\"reason\": \"no_executed_failures\"}, null, false]], [], []]",
+   "[\"start\", {\"index\": 0, \"round\": 7}, \"deliver\"]",
+   "[\"op\", {\"index\": 0, \"round\": 7}, \"deliver\", \"strategy:controller\", \"ok\", \"completed_with_gaps\", {\"reason\": \"no_executed_failures\"}, {\"gaps\": [\"installation_not_passed\"]}]"
+  ]
+ },
+ "intended": {
+  "batches": [
+   [
+    "replace",
+    [
+     "[\"decision\", 1, \"applied\", \"create_workspace\", null, [[\"create_workspace\", {}, null, false], [\"write_test_facts\", {}, null, false], [\"capture_baseline\", {}, null, false], [\"design_leaf_tests\", {}, null, false], [\"seal_contract\", {}, null, false]], [], []]"
+    ],
+    [
+     "[\"decision\", 1, \"applied\", \"create_workspace\", null, [[\"create_workspace\", {}, null, false], [\"capture_baseline\", {}, null, false], [\"design_leaf_tests\", {}, null, false], [\"seal_contract\", {}, null, false]], [], []]"
+    ]
+   ],
+   [
+    "replace",
+    [
+     "[\"start\", {\"index\": 1, \"round\": 1}, \"write_test_facts\"]",
+     "[\"op\", {\"index\": 1, \"round\": 1}, \"write_test_facts\", \"strategy:controller\", \"ok\", \"not_run\", {}, {}]",
+     "[\"start\", {\"index\": 2, \"round\": 1}, \"capture_baseline\"]",
+     "[\"op\", {\"index\": 2, \"round\": 1}, \"capture_baseline\", \"strategy:controller\", \"ok\", \"ready\", {}, {}]",
+     "[\"start\", {\"index\": 3, \"round\": 1}, \"design_leaf_tests\"]",
+     "[\"op\", {\"index\": 3, \"round\": 1}, \"design_leaf_tests\", \"strategy:controller\", \"ok\", \"not_run\", {}, {}]",
+     "[\"start\", {\"index\": 4, \"round\": 1}, \"seal_contract\"]",
+     "[\"op\", {\"index\": 4, \"round\": 1}, \"seal_contract\", \"strategy:controller\", \"ok\", \"done\", {}, {}]",
+     "[\"decision\", 2, \"applied\", \"run_agent\", \"initial\", [[\"run_agent\", {\"instructions\": \"Keep falsy values.\", \"role\": \"implement\"}, null, false], [\"save_candidate\", {\"reason\": \"An implementation\"}, null, false], [\"compare_behavior\", {}, null, false], [\"measure_code\", {}, null, false]], [], []]"
+    ],
+    [
+     "[\"start\", {\"index\": 1, \"round\": 1}, \"capture_baseline\"]",
+     "[\"op\", {\"index\": 1, \"round\": 1}, \"capture_baseline\", \"strategy:controller\", \"ok\", \"ready\", {}, {}]",
+     "[\"start\", {\"index\": 2, \"round\": 1}, \"design_leaf_tests\"]",
+     "[\"op\", {\"index\": 2, \"round\": 1}, \"design_leaf_tests\", \"strategy:controller\", \"ok\", \"not_run\", {}, {}]",
+     "[\"start\", {\"index\": 3, \"round\": 1}, \"seal_contract\"]",
+     "[\"op\", {\"index\": 3, \"round\": 1}, \"seal_contract\", \"strategy:controller\", \"ok\", \"done\", {}, {}]",
+     "[\"decision\", 2, \"applied\", \"run_agent\", \"initial\", [[\"run_agent\", {\"instructions\": \"Keep falsy values.\", \"role\": \"implement\"}, null, false], [\"save_candidate\", {\"reason\": \"An implementation\"}, null, false], [\"compare_behavior\", {}, null, false]], [[\"measure_code\", \"invalid\"]], [\"call 4 (measure_code): measure_code is not in your tools table: compare_behavior's result says the size it measured (size: total and target tokens, status)\"]]"
+    ]
+   ],
+   [
+    "replace",
+    [
+     "[\"start\", {\"index\": 3, \"round\": 2}, \"measure_code\"]",
+     "[\"op\", {\"index\": 3, \"round\": 2}, \"measure_code\", \"strategy:controller\", \"ok\", \"measured\", {}, {}]",
+     "[\"decision\", 3, \"applied\", \"select_candidate\", \"deliver\", [[\"select_candidate\", {\"candidate_id\": \"candidate-1\", \"reason\": \"The candidate to deliver\"}, null, false], [\"evaluate_acceptance\", {}, null, false], [\"deliver\", {\"reason\": \"The candidate to deliver\"}, null, false]], [], []]"
+    ],
+    [
+     "[\"op\", {\"index\": 3, \"round\": 2}, \"measure_code\", \"strategy:controller\", \"invalid\", \"invalid\", {}, {\"reason\": \"call 4 (measure_code): measure_code is not in your tools table: compare_behavior's result says the size it measured (size: total and target tokens, status)\"}]",
+     "[\"decision\", 3, \"applied\", \"select_candidate\", \"deliver\", [[\"select_candidate\", {\"candidate_id\": \"candidate-1\", \"reason\": \"The candidate to deliver\"}, null, false]], [[\"evaluate_acceptance\", \"invalid\"], [\"deliver\", \"skipped\"]], [\"call 2 (evaluate_acceptance): evaluate_acceptance is not in your tools table: the context's acceptance lists each gap (failed, closable), why (not_criteria, known_unstable, baseline problems) and whether best_reachable would deliver; deliver(reason, require) returns the gaps, changing nothing, while it falls short\"]]"
+    ]
+   ],
+   [
+    "replace",
+    [
+     "[\"op\", {\"index\": 1, \"round\": 3}, \"evaluate_acceptance\", \"strategy:controller\", \"ok\", \"incomplete\", {}, {\"gaps\": [\"installation_not_passed\"]}]",
+     "[\"start\", {\"index\": 2, \"round\": 3}, \"deliver\"]",
+     "[\"op\", {\"index\": 2, \"round\": 3}, \"deliver\", \"strategy:controller\", \"ok\", \"completed_with_gaps\", {\"reason\": \"The candidate to deliver\"}, {\"gaps\": [\"installation_not_passed\"]}]"
+    ],
+    [
+     "[\"op\", {\"index\": 1, \"round\": 3}, \"evaluate_acceptance\", \"strategy:controller\", \"invalid\", \"invalid\", {}, {\"reason\": \"call 2 (evaluate_acceptance): evaluate_acceptance is not in your tools table: the context's acceptance lists each gap (failed, closable), why (not_criteria, known_unstable, baseline problems) and whether best_reachable would deliver; deliver(reason, require) returns the gaps, changing nothing, while it falls short\"}]",
+     "[\"op\", {\"index\": 2, \"round\": 3}, \"deliver\", \"strategy:controller\", \"skipped\", \"skipped\", {\"reason\": \"The candidate to deliver\"}, {\"reason\": \"An earlier call of this batch was invalid\"}]",
+     "[\"decision\", 4, \"applied\", \"deliver\", \"deliver\", [[\"deliver\", {\"reason\": \"no_executed_failures\"}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 4}, \"deliver\"]",
+     "[\"op\", {\"index\": 0, \"round\": 4}, \"deliver\", \"strategy:controller\", \"ok\", \"completed_with_gaps\", {\"reason\": \"no_executed_failures\"}, {\"gaps\": [\"installation_not_passed\"]}]"
+    ]
+   ]
+  ],
+  "delivers_uncompared": [
+   [
+    "replace",
+    [
+     "[\"decision\", 1, \"applied\", \"create_workspace\", null, [[\"create_workspace\", {}, null, false], [\"write_test_facts\", {}, null, false], [\"capture_baseline\", {}, null, false], [\"design_leaf_tests\", {}, null, false], [\"seal_contract\", {}, null, false]], [], []]"
+    ],
+    [
+     "[\"decision\", 1, \"applied\", \"create_workspace\", null, [[\"create_workspace\", {}, null, false], [\"capture_baseline\", {}, null, false], [\"design_leaf_tests\", {}, null, false], [\"seal_contract\", {}, null, false]], [], []]"
+    ]
+   ],
+   [
+    "replace",
+    [
+     "[\"start\", {\"index\": 1, \"round\": 1}, \"write_test_facts\"]",
+     "[\"op\", {\"index\": 1, \"round\": 1}, \"write_test_facts\", \"strategy:controller\", \"ok\", \"not_run\", {}, {}]",
+     "[\"start\", {\"index\": 2, \"round\": 1}, \"capture_baseline\"]",
+     "[\"op\", {\"index\": 2, \"round\": 1}, \"capture_baseline\", \"strategy:controller\", \"ok\", \"ready\", {}, {}]",
+     "[\"start\", {\"index\": 3, \"round\": 1}, \"design_leaf_tests\"]",
+     "[\"op\", {\"index\": 3, \"round\": 1}, \"design_leaf_tests\", \"strategy:controller\", \"ok\", \"not_run\", {}, {}]",
+     "[\"start\", {\"index\": 4, \"round\": 1}, \"seal_contract\"]",
+     "[\"op\", {\"index\": 4, \"round\": 1}, \"seal_contract\", \"strategy:controller\", \"ok\", \"done\", {}, {}]"
+    ],
+    [
+     "[\"start\", {\"index\": 1, \"round\": 1}, \"capture_baseline\"]",
+     "[\"op\", {\"index\": 1, \"round\": 1}, \"capture_baseline\", \"strategy:controller\", \"ok\", \"ready\", {}, {}]",
+     "[\"start\", {\"index\": 2, \"round\": 1}, \"design_leaf_tests\"]",
+     "[\"op\", {\"index\": 2, \"round\": 1}, \"design_leaf_tests\", \"strategy:controller\", \"ok\", \"not_run\", {}, {}]",
+     "[\"start\", {\"index\": 3, \"round\": 1}, \"seal_contract\"]",
+     "[\"op\", {\"index\": 3, \"round\": 1}, \"seal_contract\", \"strategy:controller\", \"ok\", \"done\", {}, {}]"
+    ]
+   ],
+   [
+    "replace",
+    [
+     "[\"start\", {\"index\": 0, \"round\": 3}, \"deliver\"]",
+     "[\"op\", {\"index\": 0, \"round\": 3}, \"deliver\", \"strategy:controller\", \"blocked\", \"blocked\", {\"reason\": \"The candidate to deliver\"}, {\"reason\": \"No full behavior comparison is bound to the current candidate: run compare_behavior without check_names first\"}]"
+    ],
+    [
+     "[\"op\", {\"index\": 0, \"round\": 3}, \"deliver\", \"strategy:controller\", \"blocked\", \"blocked\", {\"reason\": \"The candidate to deliver\"}, {\"reason\": \"No full behavior comparison of the current code under the contract and environment in force (a targeted comparison is a screen and never counts): run compare_behavior without check_names first\"}]"
+    ]
+   ]
+  ],
+  "delivers_unselected": [
+   [
+    "replace",
+    [
+     "[\"decision\", 1, \"applied\", \"create_workspace\", null, [[\"create_workspace\", {}, null, false], [\"write_test_facts\", {}, null, false], [\"capture_baseline\", {}, null, false], [\"design_leaf_tests\", {}, null, false], [\"seal_contract\", {}, null, false]], [], []]"
+    ],
+    [
+     "[\"decision\", 1, \"applied\", \"create_workspace\", null, [[\"create_workspace\", {}, null, false], [\"capture_baseline\", {}, null, false], [\"design_leaf_tests\", {}, null, false], [\"seal_contract\", {}, null, false]], [], []]"
+    ]
+   ],
+   [
+    "replace",
+    [
+     "[\"start\", {\"index\": 1, \"round\": 1}, \"write_test_facts\"]",
+     "[\"op\", {\"index\": 1, \"round\": 1}, \"write_test_facts\", \"strategy:controller\", \"ok\", \"not_run\", {}, {}]",
+     "[\"start\", {\"index\": 2, \"round\": 1}, \"capture_baseline\"]",
+     "[\"op\", {\"index\": 2, \"round\": 1}, \"capture_baseline\", \"strategy:controller\", \"ok\", \"ready\", {}, {}]",
+     "[\"start\", {\"index\": 3, \"round\": 1}, \"design_leaf_tests\"]",
+     "[\"op\", {\"index\": 3, \"round\": 1}, \"design_leaf_tests\", \"strategy:controller\", \"ok\", \"not_run\", {}, {}]",
+     "[\"start\", {\"index\": 4, \"round\": 1}, \"seal_contract\"]",
+     "[\"op\", {\"index\": 4, \"round\": 1}, \"seal_contract\", \"strategy:controller\", \"ok\", \"done\", {}, {}]"
+    ],
+    [
+     "[\"start\", {\"index\": 1, \"round\": 1}, \"capture_baseline\"]",
+     "[\"op\", {\"index\": 1, \"round\": 1}, \"capture_baseline\", \"strategy:controller\", \"ok\", \"ready\", {}, {}]",
+     "[\"start\", {\"index\": 2, \"round\": 1}, \"design_leaf_tests\"]",
+     "[\"op\", {\"index\": 2, \"round\": 1}, \"design_leaf_tests\", \"strategy:controller\", \"ok\", \"not_run\", {}, {}]",
+     "[\"start\", {\"index\": 3, \"round\": 1}, \"seal_contract\"]",
+     "[\"op\", {\"index\": 3, \"round\": 1}, \"seal_contract\", \"strategy:controller\", \"ok\", \"done\", {}, {}]"
+    ]
+   ],
+   [
+    "replace",
+    [
+     "[\"op\", {\"index\": 0, \"round\": 3}, \"deliver\", \"strategy:controller\", \"ok\", \"completed_with_gaps\", {\"reason\": \"The candidate to deliver\"}, {\"gaps\": [\"installation_not_passed\", \"candidate_not_selected\"]}]"
+    ],
+    [
+     "[\"op\", {\"index\": 0, \"round\": 3}, \"deliver\", \"strategy:controller\", \"ok\", \"completed_with_gaps\", {\"reason\": \"The candidate to deliver\"}, {\"gaps\": [\"installation_not_passed\"]}]"
+    ]
+   ]
+  ],
+  "designs_twice": [
+   [
+    "replace",
+    [
+     "[\"decision\", 1, \"applied\", \"create_workspace\", null, [[\"create_workspace\", {}, null, false], [\"write_test_facts\", {}, null, false], [\"capture_baseline\", {}, null, false], [\"design_leaf_tests\", {}, null, false], [\"design_leaf_tests\", {}, null, false], [\"seal_contract\", {}, null, false]], [], []]"
+    ],
+    [
+     "[\"decision\", 1, \"applied\", \"create_workspace\", null, [[\"create_workspace\", {}, null, false], [\"capture_baseline\", {}, null, false], [\"design_leaf_tests\", {}, null, false], [\"design_leaf_tests\", {}, null, false], [\"seal_contract\", {}, null, false]], [], []]"
+    ]
+   ],
+   [
+    "replace",
+    [
+     "[\"start\", {\"index\": 1, \"round\": 1}, \"write_test_facts\"]",
+     "[\"op\", {\"index\": 1, \"round\": 1}, \"write_test_facts\", \"strategy:controller\", \"ok\", \"not_run\", {}, {}]",
+     "[\"start\", {\"index\": 2, \"round\": 1}, \"capture_baseline\"]",
+     "[\"op\", {\"index\": 2, \"round\": 1}, \"capture_baseline\", \"strategy:controller\", \"ok\", \"ready\", {}, {}]"
+    ],
+    [
+     "[\"start\", {\"index\": 1, \"round\": 1}, \"capture_baseline\"]",
+     "[\"op\", {\"index\": 1, \"round\": 1}, \"capture_baseline\", \"strategy:controller\", \"ok\", \"ready\", {}, {}]",
+     "[\"start\", {\"index\": 2, \"round\": 1}, \"design_leaf_tests\"]",
+     "[\"op\", {\"index\": 2, \"round\": 1}, \"design_leaf_tests\", \"strategy:controller\", \"ok\", \"not_run\", {}, {}]"
+    ]
+   ],
+   [
+    "replace",
+    [
+     "[\"op\", {\"index\": 4, \"round\": 1}, \"design_leaf_tests\", \"strategy:controller\", \"blocked\", \"blocked\", {}, {\"reason\": \"design_leaf_tests already ran for this job\"}]",
+     "[\"op\", {\"index\": 5, \"round\": 1}, \"seal_contract\", \"strategy:controller\", \"skipped\", \"skipped\", {}, {\"reason\": \"The batch ended before this call ran\"}]",
+     "[\"decision\", 2, \"applied\", \"seal_contract\", null, [[\"seal_contract\", {}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 2}, \"seal_contract\"]",
+     "[\"op\", {\"index\": 0, \"round\": 2}, \"seal_contract\", \"strategy:controller\", \"ok\", \"done\", {}, {}]",
+     "[\"decision\", 3, \"applied\", \"run_agent\", \"initial\", [[\"run_agent\", {\"role\": \"implement\"}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 3}, \"run_agent\"]",
+     "[\"op\", {\"index\": 0, \"round\": 3}, \"run_agent\", \"strategy:controller\", \"ok\", \"completed\", {\"role\": \"implement\"}, {}]",
+     "[\"decision\", 4, \"applied\", \"save_candidate\", \"initial\", [[\"save_candidate\", {\"reason\": \"The drafts of the initial author call\"}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 4}, \"save_candidate\"]",
+     "[\"op\", {\"index\": 0, \"round\": 4}, \"save_candidate\", \"strategy:controller\", \"ok\", \"done\", {\"reason\": \"The drafts of the initial author call\"}, {}]",
+     "[\"decision\", 5, \"applied\", \"compare_behavior\", \"verify\", [[\"compare_behavior\", {}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 5}, \"compare_behavior\"]",
+     "[\"op\", {\"index\": 0, \"round\": 5}, \"compare_behavior\", \"strategy:controller\", \"ok\", \"checks_passed\", {}, {}]",
+     "[\"decision\", 6, \"applied\", \"select_candidate\", \"deliver\", [[\"select_candidate\", {\"candidate_id\": \"candidate-1\", \"reason\": \"no_executed_failures\"}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 6}, \"select_candidate\"]",
+     "[\"op\", {\"index\": 0, \"round\": 6}, \"select_candidate\", \"strategy:controller\", \"ok\", \"selected\", {\"candidate_id\": \"candidate-1\", \"reason\": \"no_executed_failures\"}, {}]",
+     "[\"decision\", 7, \"applied\", \"deliver\", \"deliver\", [[\"deliver\", {\"reason\": \"no_executed_failures\"}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 7}, \"deliver\"]",
+     "[\"op\", {\"index\": 0, \"round\": 7}, \"deliver\", \"strategy:controller\", \"ok\", \"completed_with_gaps\", {\"reason\": \"no_executed_failures\"}, {\"gaps\": [\"installation_not_passed\"]}]"
+    ],
+    [
+     "[\"start\", {\"index\": 4, \"round\": 1}, \"seal_contract\"]",
+     "[\"op\", {\"index\": 4, \"round\": 1}, \"seal_contract\", \"strategy:controller\", \"ok\", \"done\", {}, {}]",
+     "[\"decision\", 2, \"applied\", \"run_agent\", \"initial\", [[\"run_agent\", {\"role\": \"implement\"}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 2}, \"run_agent\"]",
+     "[\"op\", {\"index\": 0, \"round\": 2}, \"run_agent\", \"strategy:controller\", \"ok\", \"completed\", {\"role\": \"implement\"}, {}]",
+     "[\"decision\", 3, \"applied\", \"save_candidate\", \"initial\", [[\"save_candidate\", {\"reason\": \"The drafts of the initial author call\"}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 3}, \"save_candidate\"]",
+     "[\"op\", {\"index\": 0, \"round\": 3}, \"save_candidate\", \"strategy:controller\", \"ok\", \"done\", {\"reason\": \"The drafts of the initial author call\"}, {}]",
+     "[\"decision\", 4, \"applied\", \"compare_behavior\", \"verify\", [[\"compare_behavior\", {}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 4}, \"compare_behavior\"]",
+     "[\"op\", {\"index\": 0, \"round\": 4}, \"compare_behavior\", \"strategy:controller\", \"ok\", \"checks_passed\", {}, {}]",
+     "[\"decision\", 5, \"applied\", \"select_candidate\", \"deliver\", [[\"select_candidate\", {\"candidate_id\": \"candidate-1\", \"reason\": \"no_executed_failures\"}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 5}, \"select_candidate\"]",
+     "[\"op\", {\"index\": 0, \"round\": 5}, \"select_candidate\", \"strategy:controller\", \"ok\", \"selected\", {\"candidate_id\": \"candidate-1\", \"reason\": \"no_executed_failures\"}, {}]",
+     "[\"decision\", 6, \"applied\", \"deliver\", \"deliver\", [[\"deliver\", {\"reason\": \"no_executed_failures\"}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 6}, \"deliver\"]",
+     "[\"op\", {\"index\": 0, \"round\": 6}, \"deliver\", \"strategy:controller\", \"ok\", \"completed_with_gaps\", {\"reason\": \"no_executed_failures\"}, {\"gaps\": [\"installation_not_passed\"]}]"
+    ]
+   ]
+  ],
+  "follows_the_advice": [
+   [
+    "replace",
+    [
+     "[\"decision\", 2, \"applied\", \"write_test_facts\", null, [[\"write_test_facts\", {}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 2}, \"write_test_facts\"]",
+     "[\"op\", {\"index\": 0, \"round\": 2}, \"write_test_facts\", \"strategy:controller\", \"ok\", \"not_run\", {}, {}]",
+     "[\"decision\", 3, \"applied\", \"capture_baseline\", null, [[\"capture_baseline\", {}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 3}, \"capture_baseline\"]",
+     "[\"op\", {\"index\": 0, \"round\": 3}, \"capture_baseline\", \"strategy:controller\", \"ok\", \"ready\", {}, {}]",
+     "[\"decision\", 4, \"applied\", \"design_leaf_tests\", null, [[\"design_leaf_tests\", {}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 4}, \"design_leaf_tests\"]",
+     "[\"op\", {\"index\": 0, \"round\": 4}, \"design_leaf_tests\", \"strategy:controller\", \"ok\", \"not_run\", {}, {}]",
+     "[\"decision\", 5, \"applied\", \"seal_contract\", null, [[\"seal_contract\", {}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 5}, \"seal_contract\"]",
+     "[\"op\", {\"index\": 0, \"round\": 5}, \"seal_contract\", \"strategy:controller\", \"ok\", \"done\", {}, {}]",
+     "[\"decision\", 6, \"applied\", \"run_agent\", \"initial\", [[\"run_agent\", {\"role\": \"implement\"}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 6}, \"run_agent\"]",
+     "[\"op\", {\"index\": 0, \"round\": 6}, \"run_agent\", \"strategy:controller\", \"ok\", \"completed\", {\"role\": \"implement\"}, {}]",
+     "[\"decision\", 7, \"applied\", \"save_candidate\", \"initial\", [[\"save_candidate\", {\"reason\": \"The drafts of the initial author call\"}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 7}, \"save_candidate\"]",
+     "[\"op\", {\"index\": 0, \"round\": 7}, \"save_candidate\", \"strategy:controller\", \"ok\", \"done\", {\"reason\": \"The drafts of the initial author call\"}, {}]",
+     "[\"decision\", 8, \"applied\", \"compare_behavior\", \"verify\", [[\"compare_behavior\", {}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 8}, \"compare_behavior\"]",
+     "[\"op\", {\"index\": 0, \"round\": 8}, \"compare_behavior\", \"strategy:controller\", \"ok\", \"checks_passed\", {}, {}]",
+     "[\"decision\", 9, \"applied\", \"select_candidate\", \"deliver\", [[\"select_candidate\", {\"candidate_id\": \"candidate-1\", \"reason\": \"no_executed_failures\"}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 9}, \"select_candidate\"]",
+     "[\"op\", {\"index\": 0, \"round\": 9}, \"select_candidate\", \"strategy:controller\", \"ok\", \"selected\", {\"candidate_id\": \"candidate-1\", \"reason\": \"no_executed_failures\"}, {}]",
+     "[\"decision\", 10, \"applied\", \"deliver\", \"deliver\", [[\"deliver\", {\"reason\": \"no_executed_failures\"}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 10}, \"deliver\"]",
+     "[\"op\", {\"index\": 0, \"round\": 10}, \"deliver\", \"strategy:controller\", \"ok\", \"completed_with_gaps\", {\"reason\": \"no_executed_failures\"}, {\"gaps\": [\"installation_not_passed\"]}]"
+    ],
+    [
+     "[\"decision\", 2, \"applied\", \"capture_baseline\", null, [[\"capture_baseline\", {}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 2}, \"capture_baseline\"]",
+     "[\"op\", {\"index\": 0, \"round\": 2}, \"capture_baseline\", \"strategy:controller\", \"ok\", \"ready\", {}, {}]",
+     "[\"decision\", 3, \"applied\", \"seal_contract\", null, [[\"seal_contract\", {}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 3}, \"seal_contract\"]",
+     "[\"op\", {\"index\": 0, \"round\": 3}, \"seal_contract\", \"strategy:controller\", \"ok\", \"done\", {}, {}]",
+     "[\"decision\", 4, \"applied\", \"run_agent\", \"initial\", [[\"run_agent\", {\"role\": \"implement\"}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 4}, \"run_agent\"]",
+     "[\"op\", {\"index\": 0, \"round\": 4}, \"run_agent\", \"strategy:controller\", \"ok\", \"completed\", {\"role\": \"implement\"}, {}]",
+     "[\"decision\", 5, \"applied\", \"save_candidate\", \"initial\", [[\"save_candidate\", {\"reason\": \"The drafts of the initial author call\"}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 5}, \"save_candidate\"]",
+     "[\"op\", {\"index\": 0, \"round\": 5}, \"save_candidate\", \"strategy:controller\", \"ok\", \"done\", {\"reason\": \"The drafts of the initial author call\"}, {}]",
+     "[\"decision\", 6, \"applied\", \"compare_behavior\", \"verify\", [[\"compare_behavior\", {}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 6}, \"compare_behavior\"]",
+     "[\"op\", {\"index\": 0, \"round\": 6}, \"compare_behavior\", \"strategy:controller\", \"ok\", \"checks_passed\", {}, {}]",
+     "[\"decision\", 7, \"applied\", \"select_candidate\", \"deliver\", [[\"select_candidate\", {\"candidate_id\": \"candidate-1\", \"reason\": \"no_executed_failures\"}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 7}, \"select_candidate\"]",
+     "[\"op\", {\"index\": 0, \"round\": 7}, \"select_candidate\", \"strategy:controller\", \"ok\", \"selected\", {\"candidate_id\": \"candidate-1\", \"reason\": \"no_executed_failures\"}, {}]",
+     "[\"decision\", 8, \"applied\", \"deliver\", \"deliver\", [[\"deliver\", {\"reason\": \"no_executed_failures\"}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 8}, \"deliver\"]",
+     "[\"op\", {\"index\": 0, \"round\": 8}, \"deliver\", \"strategy:controller\", \"ok\", \"completed_with_gaps\", {\"reason\": \"no_executed_failures\"}, {\"gaps\": [\"installation_not_passed\"]}]"
+    ]
+   ]
+  ],
+  "invalid_calls": [
+   [
+    "replace",
+    [
+     "[\"decision\", 2, \"invalid\", \"write_test_facts\", null, [], [[\"write_test_facts\", \"invalid\"]], [\"call 1 (write_test_facts): unknown parameter unknown (parameters: none)\"]]",
+     "[\"op\", {\"index\": 0, \"round\": 2}, \"write_test_facts\", \"strategy:controller\", \"invalid\", \"invalid\", {}, {\"reason\": \"call 1 (write_test_facts): unknown parameter unknown (parameters: none)\"}]",
+     "[\"start\", null, \"write_test_facts\"]",
+     "[\"op\", null, \"write_test_facts\", \"strategy:fixed\", \"ok\", \"not_run\", {}, {}]",
+     "[\"decision\", 3, \"applied\", \"capture_baseline\", null, [[\"capture_baseline\", {}, null, false], [\"design_leaf_tests\", {}, null, false]], [], []]"
+    ],
+    [
+     "[\"decision\", 2, \"invalid\", \"capture_baseline\", null, [], [[\"capture_baseline\", \"invalid\"]], [\"call 1 (capture_baseline): unknown parameter unknown (parameters: force)\"]]",
+     "[\"op\", {\"index\": 0, \"round\": 2}, \"capture_baseline\", \"strategy:controller\", \"invalid\", \"invalid\", {}, {\"reason\": \"call 1 (capture_baseline): unknown parameter unknown (parameters: force)\"}]",
+     "[\"start\", null, \"capture_baseline\"]",
+     "[\"op\", null, \"capture_baseline\", \"strategy:fixed\", \"ok\", \"ready\", {}, {}]",
+     "[\"decision\", 3, \"applied\", \"seal_contract\", null, [[\"capture_baseline\", {}, null, false], [\"design_leaf_tests\", {}, null, false]], [], []]"
+    ]
+   ]
+  ],
+  "never_answers": [
+   [
+    "replace",
+    [
+     "[\"decision\", 2, \"unavailable\", \"write_test_facts\", null, [], [], [\"failed\"]]",
+     "[\"start\", null, \"write_test_facts\"]",
+     "[\"op\", null, \"write_test_facts\", \"strategy:fixed\", \"ok\", \"not_run\", {}, {}]",
+     "[\"decision\", 3, \"disabled\", \"capture_baseline\", null, [], [], []]"
+    ],
+    [
+     "[\"decision\", 2, \"unavailable\", \"capture_baseline\", null, [], [], [\"failed\"]]"
+    ]
+   ],
+   [
+    "replace",
+    [
+     "[\"start\", null, \"design_leaf_tests\"]",
+     "[\"op\", null, \"design_leaf_tests\", \"strategy:fixed\", \"ok\", \"not_run\", {}, {}]"
+    ],
+    [
+     "[\"decision\", 3, \"disabled\", \"seal_contract\", null, [], [], []]"
+    ]
+   ]
+  ],
+  "refused_change_ends_its_batch": [
+   [
+    "replace",
+    [
+     "[\"decision\", 3, \"applied\", \"write_test_facts\", null, [[\"write_test_facts\", {}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 3}, \"write_test_facts\"]",
+     "[\"op\", {\"index\": 0, \"round\": 3}, \"write_test_facts\", \"strategy:controller\", \"ok\", \"not_run\", {}, {}]",
+     "[\"decision\", 4, \"applied\", \"capture_baseline\", null, [[\"capture_baseline\", {}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 4}, \"capture_baseline\"]",
+     "[\"op\", {\"index\": 0, \"round\": 4}, \"capture_baseline\", \"strategy:controller\", \"ok\", \"ready\", {}, {}]",
+     "[\"decision\", 5, \"applied\", \"design_leaf_tests\", null, [[\"design_leaf_tests\", {}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 5}, \"design_leaf_tests\"]",
+     "[\"op\", {\"index\": 0, \"round\": 5}, \"design_leaf_tests\", \"strategy:controller\", \"ok\", \"not_run\", {}, {}]",
+     "[\"decision\", 6, \"applied\", \"seal_contract\", null, [[\"seal_contract\", {}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 6}, \"seal_contract\"]",
+     "[\"op\", {\"index\": 0, \"round\": 6}, \"seal_contract\", \"strategy:controller\", \"ok\", \"done\", {}, {}]",
+     "[\"decision\", 7, \"applied\", \"run_agent\", \"initial\", [[\"run_agent\", {\"role\": \"implement\"}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 7}, \"run_agent\"]",
+     "[\"op\", {\"index\": 0, \"round\": 7}, \"run_agent\", \"strategy:controller\", \"ok\", \"completed\", {\"role\": \"implement\"}, {}]",
+     "[\"decision\", 8, \"applied\", \"save_candidate\", \"initial\", [[\"save_candidate\", {\"reason\": \"The drafts of the initial author call\"}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 8}, \"save_candidate\"]",
+     "[\"op\", {\"index\": 0, \"round\": 8}, \"save_candidate\", \"strategy:controller\", \"ok\", \"done\", {\"reason\": \"The drafts of the initial author call\"}, {}]",
+     "[\"decision\", 9, \"applied\", \"compare_behavior\", \"verify\", [[\"compare_behavior\", {}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 9}, \"compare_behavior\"]",
+     "[\"op\", {\"index\": 0, \"round\": 9}, \"compare_behavior\", \"strategy:controller\", \"ok\", \"checks_passed\", {}, {}]",
+     "[\"decision\", 10, \"applied\", \"select_candidate\", \"deliver\", [[\"select_candidate\", {\"candidate_id\": \"candidate-1\", \"reason\": \"no_executed_failures\"}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 10}, \"select_candidate\"]",
+     "[\"op\", {\"index\": 0, \"round\": 10}, \"select_candidate\", \"strategy:controller\", \"ok\", \"selected\", {\"candidate_id\": \"candidate-1\", \"reason\": \"no_executed_failures\"}, {}]",
+     "[\"decision\", 11, \"applied\", \"deliver\", \"deliver\", [[\"deliver\", {\"reason\": \"no_executed_failures\"}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 11}, \"deliver\"]",
+     "[\"op\", {\"index\": 0, \"round\": 11}, \"deliver\", \"strategy:controller\", \"ok\", \"completed_with_gaps\", {\"reason\": \"no_executed_failures\"}, {\"gaps\": [\"installation_not_passed\"]}]"
+    ],
+    [
+     "[\"decision\", 3, \"applied\", \"capture_baseline\", null, [[\"capture_baseline\", {}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 3}, \"capture_baseline\"]",
+     "[\"op\", {\"index\": 0, \"round\": 3}, \"capture_baseline\", \"strategy:controller\", \"ok\", \"ready\", {}, {}]",
+     "[\"decision\", 4, \"applied\", \"seal_contract\", null, [[\"seal_contract\", {}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 4}, \"seal_contract\"]",
+     "[\"op\", {\"index\": 0, \"round\": 4}, \"seal_contract\", \"strategy:controller\", \"ok\", \"done\", {}, {}]",
+     "[\"decision\", 5, \"applied\", \"run_agent\", \"initial\", [[\"run_agent\", {\"role\": \"implement\"}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 5}, \"run_agent\"]",
+     "[\"op\", {\"index\": 0, \"round\": 5}, \"run_agent\", \"strategy:controller\", \"ok\", \"completed\", {\"role\": \"implement\"}, {}]",
+     "[\"decision\", 6, \"applied\", \"save_candidate\", \"initial\", [[\"save_candidate\", {\"reason\": \"The drafts of the initial author call\"}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 6}, \"save_candidate\"]",
+     "[\"op\", {\"index\": 0, \"round\": 6}, \"save_candidate\", \"strategy:controller\", \"ok\", \"done\", {\"reason\": \"The drafts of the initial author call\"}, {}]",
+     "[\"decision\", 7, \"applied\", \"compare_behavior\", \"verify\", [[\"compare_behavior\", {}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 7}, \"compare_behavior\"]",
+     "[\"op\", {\"index\": 0, \"round\": 7}, \"compare_behavior\", \"strategy:controller\", \"ok\", \"checks_passed\", {}, {}]",
+     "[\"decision\", 8, \"applied\", \"select_candidate\", \"deliver\", [[\"select_candidate\", {\"candidate_id\": \"candidate-1\", \"reason\": \"no_executed_failures\"}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 8}, \"select_candidate\"]",
+     "[\"op\", {\"index\": 0, \"round\": 8}, \"select_candidate\", \"strategy:controller\", \"ok\", \"selected\", {\"candidate_id\": \"candidate-1\", \"reason\": \"no_executed_failures\"}, {}]",
+     "[\"decision\", 9, \"applied\", \"deliver\", \"deliver\", [[\"deliver\", {\"reason\": \"no_executed_failures\"}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 9}, \"deliver\"]",
+     "[\"op\", {\"index\": 0, \"round\": 9}, \"deliver\", \"strategy:controller\", \"ok\", \"completed_with_gaps\", {\"reason\": \"no_executed_failures\"}, {\"gaps\": [\"installation_not_passed\"]}]"
+    ]
+   ]
+  ],
+  "refused_look": [
+   [
+    "replace",
+    [
+     "[\"decision\", 1, \"applied\", \"create_workspace\", null, [[\"get_knowledge\", {\"capability_id\": \"core\"}, null, false], [\"create_workspace\", {}, null, false], [\"write_test_facts\", {}, null, false], [\"capture_baseline\", {}, null, false], [\"design_leaf_tests\", {}, null, false], [\"seal_contract\", {}, null, false]], [], []]"
+    ],
+    [
+     "[\"decision\", 1, \"applied\", \"create_workspace\", null, [[\"get_knowledge\", {\"capability_id\": \"core\"}, null, false], [\"create_workspace\", {}, null, false], [\"capture_baseline\", {}, null, false], [\"design_leaf_tests\", {}, null, false], [\"seal_contract\", {}, null, false]], [], []]"
+    ]
+   ],
+   [
+    "replace",
+    [
+     "[\"op\", {\"index\": 1, \"round\": 1}, \"create_workspace\", \"strategy:controller\", \"skipped\", \"skipped\", {}, {\"reason\": \"The batch ended before this call ran\"}]",
+     "[\"op\", {\"index\": 2, \"round\": 1}, \"write_test_facts\", \"strategy:controller\", \"skipped\", \"skipped\", {}, {\"reason\": \"The batch ended before this call ran\"}]",
+     "[\"op\", {\"index\": 3, \"round\": 1}, \"capture_baseline\", \"strategy:controller\", \"skipped\", \"skipped\", {}, {\"reason\": \"The batch ended before this call ran\"}]",
+     "[\"op\", {\"index\": 4, \"round\": 1}, \"design_leaf_tests\", \"strategy:controller\", \"skipped\", \"skipped\", {}, {\"reason\": \"The batch ended before this call ran\"}]",
+     "[\"op\", {\"index\": 5, \"round\": 1}, \"seal_contract\", \"strategy:controller\", \"skipped\", \"skipped\", {}, {\"reason\": \"The batch ended before this call ran\"}]",
+     "[\"decision\", 2, \"applied\", \"create_workspace\", null, [[\"create_workspace\", {}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 2}, \"create_workspace\"]",
+     "[\"op\", {\"index\": 0, \"round\": 2}, \"create_workspace\", \"strategy:controller\", \"ok\", \"created\", {}, {}]",
+     "[\"decision\", 3, \"applied\", \"write_test_facts\", null, [[\"write_test_facts\", {}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 3}, \"write_test_facts\"]",
+     "[\"op\", {\"index\": 0, \"round\": 3}, \"write_test_facts\", \"strategy:controller\", \"ok\", \"not_run\", {}, {}]",
+     "[\"decision\", 4, \"applied\", \"capture_baseline\", null, [[\"capture_baseline\", {}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 4}, \"capture_baseline\"]",
+     "[\"op\", {\"index\": 0, \"round\": 4}, \"capture_baseline\", \"strategy:controller\", \"ok\", \"ready\", {}, {}]",
+     "[\"decision\", 5, \"applied\", \"design_leaf_tests\", null, [[\"design_leaf_tests\", {}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 5}, \"design_leaf_tests\"]",
+     "[\"op\", {\"index\": 0, \"round\": 5}, \"design_leaf_tests\", \"strategy:controller\", \"ok\", \"not_run\", {}, {}]",
+     "[\"decision\", 6, \"applied\", \"seal_contract\", null, [[\"seal_contract\", {}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 6}, \"seal_contract\"]",
+     "[\"op\", {\"index\": 0, \"round\": 6}, \"seal_contract\", \"strategy:controller\", \"ok\", \"done\", {}, {}]",
+     "[\"decision\", 7, \"applied\", \"run_agent\", \"initial\", [[\"run_agent\", {\"role\": \"implement\"}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 7}, \"run_agent\"]",
+     "[\"op\", {\"index\": 0, \"round\": 7}, \"run_agent\", \"strategy:controller\", \"ok\", \"completed\", {\"role\": \"implement\"}, {}]",
+     "[\"decision\", 8, \"applied\", \"save_candidate\", \"initial\", [[\"save_candidate\", {\"reason\": \"The drafts of the initial author call\"}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 8}, \"save_candidate\"]",
+     "[\"op\", {\"index\": 0, \"round\": 8}, \"save_candidate\", \"strategy:controller\", \"ok\", \"done\", {\"reason\": \"The drafts of the initial author call\"}, {}]",
+     "[\"decision\", 9, \"applied\", \"compare_behavior\", \"verify\", [[\"compare_behavior\", {}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 9}, \"compare_behavior\"]",
+     "[\"op\", {\"index\": 0, \"round\": 9}, \"compare_behavior\", \"strategy:controller\", \"ok\", \"checks_passed\", {}, {}]",
+     "[\"decision\", 10, \"applied\", \"select_candidate\", \"deliver\", [[\"select_candidate\", {\"candidate_id\": \"candidate-1\", \"reason\": \"no_executed_failures\"}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 10}, \"select_candidate\"]",
+     "[\"op\", {\"index\": 0, \"round\": 10}, \"select_candidate\", \"strategy:controller\", \"ok\", \"selected\", {\"candidate_id\": \"candidate-1\", \"reason\": \"no_executed_failures\"}, {}]",
+     "[\"decision\", 11, \"applied\", \"deliver\", \"deliver\", [[\"deliver\", {\"reason\": \"no_executed_failures\"}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 11}, \"deliver\"]",
+     "[\"op\", {\"index\": 0, \"round\": 11}, \"deliver\", \"strategy:controller\", \"ok\", \"completed_with_gaps\", {\"reason\": \"no_executed_failures\"}, {\"gaps\": [\"installation_not_passed\"]}]"
+    ],
+    [
+     "[\"start\", {\"index\": 1, \"round\": 1}, \"create_workspace\"]",
+     "[\"op\", {\"index\": 1, \"round\": 1}, \"create_workspace\", \"strategy:controller\", \"ok\", \"created\", {}, {}]",
+     "[\"start\", {\"index\": 2, \"round\": 1}, \"capture_baseline\"]",
+     "[\"op\", {\"index\": 2, \"round\": 1}, \"capture_baseline\", \"strategy:controller\", \"ok\", \"ready\", {}, {}]",
+     "[\"start\", {\"index\": 3, \"round\": 1}, \"design_leaf_tests\"]",
+     "[\"op\", {\"index\": 3, \"round\": 1}, \"design_leaf_tests\", \"strategy:controller\", \"ok\", \"not_run\", {}, {}]",
+     "[\"start\", {\"index\": 4, \"round\": 1}, \"seal_contract\"]",
+     "[\"op\", {\"index\": 4, \"round\": 1}, \"seal_contract\", \"strategy:controller\", \"ok\", \"done\", {}, {}]",
+     "[\"decision\", 2, \"applied\", \"run_agent\", \"initial\", [[\"run_agent\", {\"role\": \"implement\"}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 2}, \"run_agent\"]",
+     "[\"op\", {\"index\": 0, \"round\": 2}, \"run_agent\", \"strategy:controller\", \"ok\", \"completed\", {\"role\": \"implement\"}, {}]",
+     "[\"decision\", 3, \"applied\", \"save_candidate\", \"initial\", [[\"save_candidate\", {\"reason\": \"The drafts of the initial author call\"}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 3}, \"save_candidate\"]",
+     "[\"op\", {\"index\": 0, \"round\": 3}, \"save_candidate\", \"strategy:controller\", \"ok\", \"done\", {\"reason\": \"The drafts of the initial author call\"}, {}]",
+     "[\"decision\", 4, \"applied\", \"compare_behavior\", \"verify\", [[\"compare_behavior\", {}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 4}, \"compare_behavior\"]",
+     "[\"op\", {\"index\": 0, \"round\": 4}, \"compare_behavior\", \"strategy:controller\", \"ok\", \"checks_passed\", {}, {}]",
+     "[\"decision\", 5, \"applied\", \"select_candidate\", \"deliver\", [[\"select_candidate\", {\"candidate_id\": \"candidate-1\", \"reason\": \"no_executed_failures\"}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 5}, \"select_candidate\"]",
+     "[\"op\", {\"index\": 0, \"round\": 5}, \"select_candidate\", \"strategy:controller\", \"ok\", \"selected\", {\"candidate_id\": \"candidate-1\", \"reason\": \"no_executed_failures\"}, {}]",
+     "[\"decision\", 6, \"applied\", \"deliver\", \"deliver\", [[\"deliver\", {\"reason\": \"no_executed_failures\"}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 6}, \"deliver\"]",
+     "[\"op\", {\"index\": 0, \"round\": 6}, \"deliver\", \"strategy:controller\", \"ok\", \"completed_with_gaps\", {\"reason\": \"no_executed_failures\"}, {\"gaps\": [\"installation_not_passed\"]}]"
+    ]
+   ]
+  ],
+  "repairs": [
+   [
+    "replace",
+    [
+     "[\"decision\", 2, \"applied\", \"write_test_facts\", null, [[\"write_test_facts\", {}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 2}, \"write_test_facts\"]",
+     "[\"op\", {\"index\": 0, \"round\": 2}, \"write_test_facts\", \"strategy:controller\", \"ok\", \"not_run\", {}, {}]",
+     "[\"decision\", 3, \"applied\", \"capture_baseline\", null, [[\"capture_baseline\", {}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 3}, \"capture_baseline\"]",
+     "[\"op\", {\"index\": 0, \"round\": 3}, \"capture_baseline\", \"strategy:controller\", \"ok\", \"ready\", {}, {}]",
+     "[\"decision\", 4, \"applied\", \"design_leaf_tests\", null, [[\"design_leaf_tests\", {}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 4}, \"design_leaf_tests\"]",
+     "[\"op\", {\"index\": 0, \"round\": 4}, \"design_leaf_tests\", \"strategy:controller\", \"ok\", \"not_run\", {}, {}]",
+     "[\"decision\", 5, \"applied\", \"seal_contract\", null, [[\"seal_contract\", {}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 5}, \"seal_contract\"]",
+     "[\"op\", {\"index\": 0, \"round\": 5}, \"seal_contract\", \"strategy:controller\", \"ok\", \"done\", {}, {}]",
+     "[\"decision\", 6, \"applied\", \"run_agent\", \"initial\", [[\"run_agent\", {\"role\": \"implement\"}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 6}, \"run_agent\"]",
+     "[\"op\", {\"index\": 0, \"round\": 6}, \"run_agent\", \"strategy:controller\", \"ok\", \"completed\", {\"role\": \"implement\"}, {}]",
+     "[\"decision\", 7, \"applied\", \"save_candidate\", \"initial\", [[\"save_candidate\", {\"reason\": \"The drafts of the initial author call\"}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 7}, \"save_candidate\"]",
+     "[\"op\", {\"index\": 0, \"round\": 7}, \"save_candidate\", \"strategy:controller\", \"ok\", \"done\", {\"reason\": \"The drafts of the initial author call\"}, {}]",
+     "[\"decision\", 8, \"applied\", \"compare_behavior\", \"verify\", [[\"compare_behavior\", {}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 8}, \"compare_behavior\"]",
+     "[\"op\", {\"index\": 0, \"round\": 8}, \"compare_behavior\", \"strategy:controller\", \"ok\", \"regressed\", {}, {}]",
+     "[\"decision\", 9, \"applied\", \"run_agent\", \"behavior_repair\", [[\"run_agent\", {\"role\": \"repair\"}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 9}, \"run_agent\"]",
+     "[\"op\", {\"index\": 0, \"round\": 9}, \"run_agent\", \"strategy:controller\", \"ok\", \"completed\", {\"role\": \"repair\"}, {}]",
+     "[\"decision\", 10, \"applied\", \"save_candidate\", \"behavior_repair\", [[\"save_candidate\", {\"reason\": \"The drafts of the behavior_repair author call\"}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 10}, \"save_candidate\"]",
+     "[\"op\", {\"index\": 0, \"round\": 10}, \"save_candidate\", \"strategy:controller\", \"ok\", \"done\", {\"reason\": \"The drafts of the behavior_repair author call\"}, {}]",
+     "[\"decision\", 11, \"applied\", \"compare_behavior\", \"verify\", [[\"compare_behavior\", {\"check_names\": [\"check-1\", \"check-2\"]}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 11}, \"compare_behavior\"]",
+     "[\"op\", {\"index\": 0, \"round\": 11}, \"compare_behavior\", \"strategy:controller\", \"ok\", \"checks_passed\", {\"check_names\": [\"check-1\", \"check-2\"]}, {}]",
+     "[\"decision\", 12, \"applied\", \"select_candidate\", \"deliver\", [[\"select_candidate\", {\"candidate_id\": \"candidate-2\", \"reason\": \"no_executed_failures\"}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 12}, \"select_candidate\"]",
+     "[\"op\", {\"index\": 0, \"round\": 12}, \"select_candidate\", \"strategy:controller\", \"ok\", \"selected\", {\"candidate_id\": \"candidate-2\", \"reason\": \"no_executed_failures\"}, {}]",
+     "[\"decision\", 13, \"applied\", \"deliver\", \"deliver\", [[\"deliver\", {\"reason\": \"no_executed_failures\"}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 13}, \"deliver\"]",
+     "[\"op\", {\"index\": 0, \"round\": 13}, \"deliver\", \"strategy:controller\", \"ok\", \"completed_with_gaps\", {\"reason\": \"no_executed_failures\"}, {\"gaps\": [\"installation_not_passed\"]}]"
+    ],
+    [
+     "[\"decision\", 2, \"applied\", \"capture_baseline\", null, [[\"capture_baseline\", {}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 2}, \"capture_baseline\"]",
+     "[\"op\", {\"index\": 0, \"round\": 2}, \"capture_baseline\", \"strategy:controller\", \"ok\", \"ready\", {}, {}]",
+     "[\"decision\", 3, \"applied\", \"seal_contract\", null, [[\"seal_contract\", {}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 3}, \"seal_contract\"]",
+     "[\"op\", {\"index\": 0, \"round\": 3}, \"seal_contract\", \"strategy:controller\", \"ok\", \"done\", {}, {}]",
+     "[\"decision\", 4, \"applied\", \"run_agent\", \"initial\", [[\"run_agent\", {\"role\": \"implement\"}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 4}, \"run_agent\"]",
+     "[\"op\", {\"index\": 0, \"round\": 4}, \"run_agent\", \"strategy:controller\", \"ok\", \"completed\", {\"role\": \"implement\"}, {}]",
+     "[\"decision\", 5, \"applied\", \"save_candidate\", \"initial\", [[\"save_candidate\", {\"reason\": \"The drafts of the initial author call\"}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 5}, \"save_candidate\"]",
+     "[\"op\", {\"index\": 0, \"round\": 5}, \"save_candidate\", \"strategy:controller\", \"ok\", \"done\", {\"reason\": \"The drafts of the initial author call\"}, {}]",
+     "[\"decision\", 6, \"applied\", \"compare_behavior\", \"verify\", [[\"compare_behavior\", {}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 6}, \"compare_behavior\"]",
+     "[\"op\", {\"index\": 0, \"round\": 6}, \"compare_behavior\", \"strategy:controller\", \"ok\", \"regressed\", {}, {}]",
+     "[\"decision\", 7, \"applied\", \"run_agent\", \"behavior_repair\", [[\"run_agent\", {\"role\": \"repair\"}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 7}, \"run_agent\"]",
+     "[\"op\", {\"index\": 0, \"round\": 7}, \"run_agent\", \"strategy:controller\", \"ok\", \"completed\", {\"role\": \"repair\"}, {}]",
+     "[\"decision\", 8, \"applied\", \"save_candidate\", \"behavior_repair\", [[\"save_candidate\", {\"reason\": \"The drafts of the behavior_repair author call\"}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 8}, \"save_candidate\"]",
+     "[\"op\", {\"index\": 0, \"round\": 8}, \"save_candidate\", \"strategy:controller\", \"ok\", \"done\", {\"reason\": \"The drafts of the behavior_repair author call\"}, {}]",
+     "[\"decision\", 9, \"applied\", \"compare_behavior\", \"verify\", [[\"compare_behavior\", {\"check_names\": [\"check-1\", \"check-2\"]}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 9}, \"compare_behavior\"]",
+     "[\"op\", {\"index\": 0, \"round\": 9}, \"compare_behavior\", \"strategy:controller\", \"ok\", \"checks_passed\", {\"check_names\": [\"check-1\", \"check-2\"]}, {}]",
+     "[\"decision\", 10, \"applied\", \"select_candidate\", \"deliver\", [[\"select_candidate\", {\"candidate_id\": \"candidate-2\", \"reason\": \"no_executed_failures\"}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 10}, \"select_candidate\"]",
+     "[\"op\", {\"index\": 0, \"round\": 10}, \"select_candidate\", \"strategy:controller\", \"ok\", \"selected\", {\"candidate_id\": \"candidate-2\", \"reason\": \"no_executed_failures\"}, {}]",
+     "[\"decision\", 11, \"applied\", \"deliver\", \"deliver\", [[\"deliver\", {\"reason\": \"no_executed_failures\"}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 11}, \"deliver\"]",
+     "[\"op\", {\"index\": 0, \"round\": 11}, \"deliver\", \"strategy:controller\", \"ok\", \"completed_with_gaps\", {\"reason\": \"no_executed_failures\"}, {\"gaps\": [\"installation_not_passed\"]}]"
+    ]
+   ]
+  ],
+  "request_ids": [
+   [
+    "replace",
+    [
+     "[\"decision\", 2, \"applied\", \"write_test_facts\", null, [[\"create_workspace\", {}, \"env\", false], [\"write_test_facts\", {}, null, false]], [], []]",
+     "[\"op\", {\"index\": 0, \"round\": 2}, \"create_workspace\", \"strategy:controller\", \"skipped\", \"skipped\", {}, {\"reason\": \"Request id env already names a recorded create_workspace (status ok); nothing ran again. Its result is the operation's: get_operation_status shows it\"}]",
+     "[\"op\", {\"index\": 1, \"round\": 2}, \"write_test_facts\", \"strategy:controller\", \"skipped\", \"skipped\", {}, {\"reason\": \"The batch ended before this call ran\"}]",
+     "[\"decision\", 3, \"applied\", \"write_test_facts\", null, [[\"get_run_state\", {}, \"env\", false]], [], []]",
+     "[\"op\", {\"index\": 0, \"round\": 3}, \"get_run_state\", \"strategy:controller\", \"invalid\", \"invalid\", {}, {\"reason\": \"Request id env already names another call (create_workspace with its own parameters); use a new request id\"}]",
+     "[\"decision\", 4, \"applied\", \"write_test_facts\", null, [[\"write_test_facts\", {}, \"facts\", false]], [[\"capture_baseline\", \"invalid\"]], [\"call 2 (capture_baseline): request_id facts names an earlier call of this answer\"]]",
+     "[\"start\", {\"index\": 0, \"round\": 4}, \"write_test_facts\"]",
+     "[\"op\", {\"index\": 0, \"round\": 4}, \"write_test_facts\", \"strategy:controller\", \"ok\", \"not_run\", {}, {}]",
+     "[\"op\", {\"index\": 1, \"round\": 4}, \"capture_baseline\", \"strategy:controller\", \"invalid\", \"invalid\", {}, {\"reason\": \"call 2 (capture_baseline): request_id facts names an earlier call of this answer\"}]",
+     "[\"decision\", 5, \"invalid\", \"capture_baseline\", null, [], [[\"write_test_facts\", \"invalid\"]], [\"call 1 (write_test_facts): request_id is 1 to 100 letters, digits, - or _ and does not start with op-\"]]",
+     "[\"op\", {\"index\": 0, \"round\": 5}, \"write_test_facts\", \"strategy:controller\", \"invalid\", \"invalid\", {}, {\"reason\": \"call 1 (write_test_facts): request_id is 1 to 100 letters, digits, - or _ and does not start with op-\"}]"
+    ],
+    [
+     "[\"decision\", 2, \"applied\", \"capture_baseline\", null, [[\"create_workspace\", {}, \"env\", false], [\"capture_baseline\", {}, null, false]], [], []]",
+     "[\"op\", {\"index\": 0, \"round\": 2}, \"create_workspace\", \"strategy:controller\", \"skipped\", \"skipped\", {}, {\"reason\": \"Request id env already names a recorded create_workspace (status ok); nothing ran again. Its result is the operation's: its line in history.jsonl shows it\"}]",
+     "[\"op\", {\"index\": 1, \"round\": 2}, \"capture_baseline\", \"strategy:controller\", \"skipped\", \"skipped\", {}, {\"reason\": \"The batch ended before this call ran\"}]",
+     "[\"decision\", 3, \"invalid\", \"capture_baseline\", null, [], [[\"get_run_state\", \"invalid\"]], [\"call 1 (get_run_state): get_run_state is not in your tools table: the round's context holds what it returns (job, head, artifact_index, operations, unknowns and clarifications)\"]]",
+     "[\"op\", {\"index\": 0, \"round\": 3}, \"get_run_state\", \"strategy:controller\", \"invalid\", \"invalid\", {}, {\"reason\": \"call 1 (get_run_state): get_run_state is not in your tools table: the round's context holds what it returns (job, head, artifact_index, operations, unknowns and clarifications)\"}]"
+    ]
+   ],
+   [
+    "replace",
+    [
+     "[\"decision\", 6, \"applied\", \"design_leaf_tests\", null, [[\"design_leaf_tests\", {}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 6}, \"design_leaf_tests\"]",
+     "[\"op\", {\"index\": 0, \"round\": 6}, \"design_leaf_tests\", \"strategy:controller\", \"ok\", \"not_run\", {}, {}]",
+     "[\"decision\", 7, \"applied\", \"seal_contract\", null, [[\"seal_contract\", {}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 7}, \"seal_contract\"]",
+     "[\"op\", {\"index\": 0, \"round\": 7}, \"seal_contract\", \"strategy:controller\", \"ok\", \"done\", {}, {}]",
+     "[\"decision\", 8, \"applied\", \"run_agent\", \"initial\", [[\"run_agent\", {\"role\": \"implement\"}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 8}, \"run_agent\"]",
+     "[\"op\", {\"index\": 0, \"round\": 8}, \"run_agent\", \"strategy:controller\", \"ok\", \"completed\", {\"role\": \"implement\"}, {}]",
+     "[\"decision\", 9, \"applied\", \"save_candidate\", \"initial\", [[\"save_candidate\", {\"reason\": \"The drafts of the initial author call\"}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 9}, \"save_candidate\"]",
+     "[\"op\", {\"index\": 0, \"round\": 9}, \"save_candidate\", \"strategy:controller\", \"ok\", \"done\", {\"reason\": \"The drafts of the initial author call\"}, {}]",
+     "[\"decision\", 10, \"applied\", \"compare_behavior\", \"verify\", [[\"compare_behavior\", {}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 10}, \"compare_behavior\"]",
+     "[\"op\", {\"index\": 0, \"round\": 10}, \"compare_behavior\", \"strategy:controller\", \"ok\", \"checks_passed\", {}, {}]",
+     "[\"decision\", 11, \"applied\", \"select_candidate\", \"deliver\", [[\"select_candidate\", {\"candidate_id\": \"candidate-1\", \"reason\": \"no_executed_failures\"}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 11}, \"select_candidate\"]",
+     "[\"op\", {\"index\": 0, \"round\": 11}, \"select_candidate\", \"strategy:controller\", \"ok\", \"selected\", {\"candidate_id\": \"candidate-1\", \"reason\": \"no_executed_failures\"}, {}]",
+     "[\"decision\", 12, \"applied\", \"deliver\", \"deliver\", [[\"deliver\", {\"reason\": \"no_executed_failures\"}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 12}, \"deliver\"]",
+     "[\"op\", {\"index\": 0, \"round\": 12}, \"deliver\", \"strategy:controller\", \"ok\", \"completed_with_gaps\", {\"reason\": \"no_executed_failures\"}, {\"gaps\": [\"installation_not_passed\"]}]"
+    ],
+    [
+     "[\"decision\", 4, \"applied\", \"seal_contract\", null, [[\"capture_baseline\", {}, \"facts\", false]], [[\"design_leaf_tests\", \"invalid\"]], [\"call 2 (design_leaf_tests): request_id facts names an earlier call of this answer\"]]",
+     "[\"start\", {\"index\": 0, \"round\": 4}, \"capture_baseline\"]",
+     "[\"op\", {\"index\": 0, \"round\": 4}, \"capture_baseline\", \"strategy:controller\", \"ok\", \"ready\", {}, {}]",
+     "[\"op\", {\"index\": 1, \"round\": 4}, \"design_leaf_tests\", \"strategy:controller\", \"invalid\", \"invalid\", {}, {\"reason\": \"call 2 (design_leaf_tests): request_id facts names an earlier call of this answer\"}]",
+     "[\"decision\", 5, \"invalid\", \"seal_contract\", null, [], [[\"capture_baseline\", \"invalid\"]], [\"call 1 (capture_baseline): request_id is 1 to 100 letters, digits, - or _ and does not start with op-\"]]",
+     "[\"op\", {\"index\": 0, \"round\": 5}, \"capture_baseline\", \"strategy:controller\", \"invalid\", \"invalid\", {}, {\"reason\": \"call 1 (capture_baseline): request_id is 1 to 100 letters, digits, - or _ and does not start with op-\"}]",
+     "[\"start\", null, \"seal_contract\"]",
+     "[\"op\", null, \"seal_contract\", \"strategy:fixed\", \"ok\", \"done\", {}, {}]",
+     "[\"decision\", 6, \"applied\", \"run_agent\", \"initial\", [[\"run_agent\", {\"role\": \"implement\"}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 6}, \"run_agent\"]",
+     "[\"op\", {\"index\": 0, \"round\": 6}, \"run_agent\", \"strategy:controller\", \"ok\", \"completed\", {\"role\": \"implement\"}, {}]",
+     "[\"decision\", 7, \"applied\", \"save_candidate\", \"initial\", [[\"save_candidate\", {\"reason\": \"The drafts of the initial author call\"}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 7}, \"save_candidate\"]",
+     "[\"op\", {\"index\": 0, \"round\": 7}, \"save_candidate\", \"strategy:controller\", \"ok\", \"done\", {\"reason\": \"The drafts of the initial author call\"}, {}]",
+     "[\"decision\", 8, \"applied\", \"compare_behavior\", \"verify\", [[\"compare_behavior\", {}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 8}, \"compare_behavior\"]",
+     "[\"op\", {\"index\": 0, \"round\": 8}, \"compare_behavior\", \"strategy:controller\", \"ok\", \"checks_passed\", {}, {}]",
+     "[\"decision\", 9, \"applied\", \"select_candidate\", \"deliver\", [[\"select_candidate\", {\"candidate_id\": \"candidate-1\", \"reason\": \"no_executed_failures\"}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 9}, \"select_candidate\"]",
+     "[\"op\", {\"index\": 0, \"round\": 9}, \"select_candidate\", \"strategy:controller\", \"ok\", \"selected\", {\"candidate_id\": \"candidate-1\", \"reason\": \"no_executed_failures\"}, {}]",
+     "[\"decision\", 10, \"applied\", \"deliver\", \"deliver\", [[\"deliver\", {\"reason\": \"no_executed_failures\"}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 10}, \"deliver\"]",
+     "[\"op\", {\"index\": 0, \"round\": 10}, \"deliver\", \"strategy:controller\", \"ok\", \"completed_with_gaps\", {\"reason\": \"no_executed_failures\"}, {\"gaps\": [\"installation_not_passed\"]}]"
+    ]
+   ]
+  ],
+  "restores_compared_files": [
+   [
+    "replace",
+    [
+     "[\"decision\", 1, \"applied\", \"create_workspace\", null, [[\"create_workspace\", {}, null, false], [\"write_test_facts\", {}, null, false], [\"capture_baseline\", {}, null, false], [\"design_leaf_tests\", {}, null, false], [\"seal_contract\", {}, null, false]], [], []]"
+    ],
+    [
+     "[\"decision\", 1, \"applied\", \"create_workspace\", null, [[\"create_workspace\", {}, null, false], [\"capture_baseline\", {}, null, false], [\"design_leaf_tests\", {}, null, false], [\"seal_contract\", {}, null, false]], [], []]"
+    ]
+   ],
+   [
+    "replace",
+    [
+     "[\"start\", {\"index\": 1, \"round\": 1}, \"write_test_facts\"]",
+     "[\"op\", {\"index\": 1, \"round\": 1}, \"write_test_facts\", \"strategy:controller\", \"ok\", \"not_run\", {}, {}]",
+     "[\"start\", {\"index\": 2, \"round\": 1}, \"capture_baseline\"]",
+     "[\"op\", {\"index\": 2, \"round\": 1}, \"capture_baseline\", \"strategy:controller\", \"ok\", \"ready\", {}, {}]",
+     "[\"start\", {\"index\": 3, \"round\": 1}, \"design_leaf_tests\"]",
+     "[\"op\", {\"index\": 3, \"round\": 1}, \"design_leaf_tests\", \"strategy:controller\", \"ok\", \"not_run\", {}, {}]",
+     "[\"start\", {\"index\": 4, \"round\": 1}, \"seal_contract\"]",
+     "[\"op\", {\"index\": 4, \"round\": 1}, \"seal_contract\", \"strategy:controller\", \"ok\", \"done\", {}, {}]"
+    ],
+    [
+     "[\"start\", {\"index\": 1, \"round\": 1}, \"capture_baseline\"]",
+     "[\"op\", {\"index\": 1, \"round\": 1}, \"capture_baseline\", \"strategy:controller\", \"ok\", \"ready\", {}, {}]",
+     "[\"start\", {\"index\": 2, \"round\": 1}, \"design_leaf_tests\"]",
+     "[\"op\", {\"index\": 2, \"round\": 1}, \"design_leaf_tests\", \"strategy:controller\", \"ok\", \"not_run\", {}, {}]",
+     "[\"start\", {\"index\": 3, \"round\": 1}, \"seal_contract\"]",
+     "[\"op\", {\"index\": 3, \"round\": 1}, \"seal_contract\", \"strategy:controller\", \"ok\", \"done\", {}, {}]"
+    ]
+   ],
+   [
+    "replace",
+    [
+     "[\"decision\", 5, \"applied\", \"compare_behavior\", \"verify\", [[\"compare_behavior\", {}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 5}, \"compare_behavior\"]",
+     "[\"op\", {\"index\": 0, \"round\": 5}, \"compare_behavior\", \"strategy:controller\", \"ok\", \"checks_passed\", {}, {}]",
+     "[\"decision\", 6, \"applied\", \"select_candidate\", \"deliver\", [[\"select_candidate\", {\"candidate_id\": \"candidate-3\", \"reason\": \"no_executed_failures\"}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 6}, \"select_candidate\"]",
+     "[\"op\", {\"index\": 0, \"round\": 6}, \"select_candidate\", \"strategy:controller\", \"ok\", \"selected\", {\"candidate_id\": \"candidate-3\", \"reason\": \"no_executed_failures\"}, {}]",
+     "[\"decision\", 7, \"applied\", \"deliver\", \"deliver\", [[\"deliver\", {\"reason\": \"no_executed_failures\"}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 7}, \"deliver\"]",
+     "[\"op\", {\"index\": 0, \"round\": 7}, \"deliver\", \"strategy:controller\", \"ok\", \"completed_with_gaps\", {\"reason\": \"no_executed_failures\"}, {\"gaps\": [\"installation_not_passed\"]}]"
+    ],
+    [
+     "[\"decision\", 5, \"applied\", \"select_candidate\", \"deliver\", [[\"select_candidate\", {\"candidate_id\": \"candidate-3\", \"reason\": \"no_executed_failures\"}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 5}, \"select_candidate\"]",
+     "[\"op\", {\"index\": 0, \"round\": 5}, \"select_candidate\", \"strategy:controller\", \"ok\", \"selected\", {\"candidate_id\": \"candidate-3\", \"reason\": \"no_executed_failures\"}, {}]",
+     "[\"decision\", 6, \"applied\", \"deliver\", \"deliver\", [[\"deliver\", {\"reason\": \"no_executed_failures\"}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 6}, \"deliver\"]",
+     "[\"op\", {\"index\": 0, \"round\": 6}, \"deliver\", \"strategy:controller\", \"ok\", \"completed_with_gaps\", {\"reason\": \"no_executed_failures\"}, {\"gaps\": [\"installation_not_passed\"]}]"
+    ]
+   ]
+  ],
+  "restores_over_drafts": [
+   [
+    "replace",
+    [
+     "[\"decision\", 1, \"applied\", \"create_workspace\", null, [[\"create_workspace\", {}, null, false], [\"write_test_facts\", {}, null, false], [\"capture_baseline\", {}, null, false], [\"design_leaf_tests\", {}, null, false], [\"seal_contract\", {}, null, false]], [], []]"
+    ],
+    [
+     "[\"decision\", 1, \"applied\", \"create_workspace\", null, [[\"create_workspace\", {}, null, false], [\"capture_baseline\", {}, null, false], [\"design_leaf_tests\", {}, null, false], [\"seal_contract\", {}, null, false]], [], []]"
+    ]
+   ],
+   [
+    "replace",
+    [
+     "[\"start\", {\"index\": 1, \"round\": 1}, \"write_test_facts\"]",
+     "[\"op\", {\"index\": 1, \"round\": 1}, \"write_test_facts\", \"strategy:controller\", \"ok\", \"not_run\", {}, {}]",
+     "[\"start\", {\"index\": 2, \"round\": 1}, \"capture_baseline\"]",
+     "[\"op\", {\"index\": 2, \"round\": 1}, \"capture_baseline\", \"strategy:controller\", \"ok\", \"ready\", {}, {}]",
+     "[\"start\", {\"index\": 3, \"round\": 1}, \"design_leaf_tests\"]",
+     "[\"op\", {\"index\": 3, \"round\": 1}, \"design_leaf_tests\", \"strategy:controller\", \"ok\", \"not_run\", {}, {}]",
+     "[\"start\", {\"index\": 4, \"round\": 1}, \"seal_contract\"]",
+     "[\"op\", {\"index\": 4, \"round\": 1}, \"seal_contract\", \"strategy:controller\", \"ok\", \"done\", {}, {}]"
+    ],
+    [
+     "[\"start\", {\"index\": 1, \"round\": 1}, \"capture_baseline\"]",
+     "[\"op\", {\"index\": 1, \"round\": 1}, \"capture_baseline\", \"strategy:controller\", \"ok\", \"ready\", {}, {}]",
+     "[\"start\", {\"index\": 2, \"round\": 1}, \"design_leaf_tests\"]",
+     "[\"op\", {\"index\": 2, \"round\": 1}, \"design_leaf_tests\", \"strategy:controller\", \"ok\", \"not_run\", {}, {}]",
+     "[\"start\", {\"index\": 3, \"round\": 1}, \"seal_contract\"]",
+     "[\"op\", {\"index\": 3, \"round\": 1}, \"seal_contract\", \"strategy:controller\", \"ok\", \"done\", {}, {}]"
+    ]
+   ],
+   [
+    "replace",
+    [
+     "[\"op\", {\"index\": 0, \"round\": 4}, \"restore_candidate\", \"strategy:controller\", \"ok\", \"done\", {\"candidate_id\": \"candidate-1\", \"reason\": \"Back\"}, {}]",
+     "[\"decision\", 5, \"applied\", \"compare_behavior\", \"verify\", [[\"compare_behavior\", {}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 5}, \"compare_behavior\"]",
+     "[\"op\", {\"index\": 0, \"round\": 5}, \"compare_behavior\", \"strategy:controller\", \"ok\", \"checks_passed\", {}, {}]",
+     "[\"decision\", 6, \"applied\", \"select_candidate\", \"deliver\", [[\"select_candidate\", {\"candidate_id\": \"candidate-2\", \"reason\": \"no_executed_failures\"}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 6}, \"select_candidate\"]",
+     "[\"op\", {\"index\": 0, \"round\": 6}, \"select_candidate\", \"strategy:controller\", \"ok\", \"selected\", {\"candidate_id\": \"candidate-2\", \"reason\": \"no_executed_failures\"}, {}]",
+     "[\"decision\", 7, \"applied\", \"deliver\", \"deliver\", [[\"deliver\", {\"reason\": \"no_executed_failures\"}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 7}, \"deliver\"]",
+     "[\"op\", {\"index\": 0, \"round\": 7}, \"deliver\", \"strategy:controller\", \"ok\", \"completed_with_gaps\", {\"reason\": \"no_executed_failures\"}, {\"gaps\": [\"installation_not_passed\"]}]"
+    ],
+    [
+     "[\"op\", {\"index\": 0, \"round\": 4}, \"restore_candidate\", \"strategy:controller\", \"blocked\", \"blocked\", {\"candidate_id\": \"candidate-1\", \"reason\": \"Back\"}, {\"reason\": \"The drafts of author call 2 (task_optimization) are not saved, and this call would replace them: save_candidate keeps them as a candidate first, or pass discard_drafts=true to replace them\"}]",
+     "[\"decision\", 5, \"applied\", \"save_candidate\", \"verify\", [[\"save_candidate\", {\"reason\": \"The drafts of the task_optimization author call\"}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 5}, \"save_candidate\"]",
+     "[\"op\", {\"index\": 0, \"round\": 5}, \"save_candidate\", \"strategy:controller\", \"ok\", \"done\", {\"reason\": \"The drafts of the task_optimization author call\"}, {}]",
+     "[\"decision\", 6, \"applied\", \"compare_behavior\", \"verify\", [[\"compare_behavior\", {}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 6}, \"compare_behavior\"]",
+     "[\"op\", {\"index\": 0, \"round\": 6}, \"compare_behavior\", \"strategy:controller\", \"ok\", \"checks_passed\", {}, {}]",
+     "[\"decision\", 7, \"applied\", \"select_candidate\", \"deliver\", [[\"select_candidate\", {\"candidate_id\": \"candidate-2\", \"reason\": \"no_executed_failures\"}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 7}, \"select_candidate\"]",
+     "[\"op\", {\"index\": 0, \"round\": 7}, \"select_candidate\", \"strategy:controller\", \"ok\", \"selected\", {\"candidate_id\": \"candidate-2\", \"reason\": \"no_executed_failures\"}, {}]",
+     "[\"decision\", 8, \"applied\", \"deliver\", \"deliver\", [[\"deliver\", {\"reason\": \"no_executed_failures\"}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 8}, \"deliver\"]",
+     "[\"op\", {\"index\": 0, \"round\": 8}, \"deliver\", \"strategy:controller\", \"ok\", \"completed_with_gaps\", {\"reason\": \"no_executed_failures\"}, {\"gaps\": [\"installation_not_passed\"]}]"
+    ]
+   ]
+  ],
+  "rounds_of_looks": [
+   [
+    "replace",
+    [
+     "[\"decision\", 1, \"applied\", \"create_workspace\", null, [[\"get_run_state\", {}, null, false], [\"evaluate_acceptance\", {}, null, false]], [], []]",
+     "[\"op\", {\"index\": 0, \"round\": 1}, \"get_run_state\", \"strategy:controller\", \"ok\", \"ok\", {}, {}]",
+     "[\"op\", {\"index\": 1, \"round\": 1}, \"evaluate_acceptance\", \"strategy:controller\", \"blocked\", \"blocked\", {}, {\"reason\": \"Create the job's workspace first (create_workspace)\"}]",
+     "[\"decision\", 2, \"applied\", \"create_workspace\", null, [[\"get_run_state\", {}, null, false], [\"evaluate_acceptance\", {}, null, false]], [], []]",
+     "[\"op\", {\"index\": 0, \"round\": 2}, \"get_run_state\", \"strategy:controller\", \"ok\", \"ok\", {}, {}]",
+     "[\"op\", {\"index\": 1, \"round\": 2}, \"evaluate_acceptance\", \"strategy:controller\", \"blocked\", \"blocked\", {}, {\"reason\": \"Create the job's workspace first (create_workspace)\"}]",
+     "[\"decision\", 3, \"disabled\", \"create_workspace\", null, [], [], []]"
+    ],
+    [
+     "[\"decision\", 1, \"invalid\", \"create_workspace\", null, [], [[\"get_run_state\", \"invalid\"], [\"evaluate_acceptance\", \"invalid\"]], [\"call 1 (get_run_state): get_run_state is not in your tools table: the round's context holds what it returns (job, head, artifact_index, operations, unknowns and clarifications)\", \"call 2 (evaluate_acceptance): evaluate_acceptance is not in your tools table: the context's acceptance lists each gap (failed, closable), why (not_criteria, known_unstable, baseline problems) and whether best_reachable would deliver; deliver(reason, require) returns the gaps, changing nothing, while it falls short\"]]",
+     "[\"op\", {\"index\": 0, \"round\": 1}, \"get_run_state\", \"strategy:controller\", \"invalid\", \"invalid\", {}, {\"reason\": \"call 1 (get_run_state): get_run_state is not in your tools table: the round's context holds what it returns (job, head, artifact_index, operations, unknowns and clarifications)\"}]",
+     "[\"op\", {\"index\": 1, \"round\": 1}, \"evaluate_acceptance\", \"strategy:controller\", \"invalid\", \"invalid\", {}, {\"reason\": \"call 2 (evaluate_acceptance): evaluate_acceptance is not in your tools table: the context's acceptance lists each gap (failed, closable), why (not_criteria, known_unstable, baseline problems) and whether best_reachable would deliver; deliver(reason, require) returns the gaps, changing nothing, while it falls short\"}]"
+    ]
+   ],
+   [
+    "replace",
+    [
+     "[\"start\", null, \"write_test_facts\"]",
+     "[\"op\", null, \"write_test_facts\", \"strategy:fixed\", \"ok\", \"not_run\", {}, {}]"
+    ],
+    [
+     "[\"decision\", 2, \"invalid\", \"capture_baseline\", null, [], [[\"get_run_state\", \"invalid\"], [\"evaluate_acceptance\", \"invalid\"]], [\"call 1 (get_run_state): get_run_state is not in your tools table: the round's context holds what it returns (job, head, artifact_index, operations, unknowns and clarifications)\", \"call 2 (evaluate_acceptance): evaluate_acceptance is not in your tools table: the context's acceptance lists each gap (failed, closable), why (not_criteria, known_unstable, baseline problems) and whether best_reachable would deliver; deliver(reason, require) returns the gaps, changing nothing, while it falls short\"]]",
+     "[\"op\", {\"index\": 0, \"round\": 2}, \"get_run_state\", \"strategy:controller\", \"invalid\", \"invalid\", {}, {\"reason\": \"call 1 (get_run_state): get_run_state is not in your tools table: the round's context holds what it returns (job, head, artifact_index, operations, unknowns and clarifications)\"}]",
+     "[\"op\", {\"index\": 1, \"round\": 2}, \"evaluate_acceptance\", \"strategy:controller\", \"invalid\", \"invalid\", {}, {\"reason\": \"call 2 (evaluate_acceptance): evaluate_acceptance is not in your tools table: the context's acceptance lists each gap (failed, closable), why (not_criteria, known_unstable, baseline problems) and whether best_reachable would deliver; deliver(reason, require) returns the gaps, changing nothing, while it falls short\"}]"
+    ]
+   ],
+   [
+    "replace",
+    [
+     "[\"start\", null, \"design_leaf_tests\"]",
+     "[\"op\", null, \"design_leaf_tests\", \"strategy:fixed\", \"ok\", \"not_run\", {}, {}]"
+    ],
+    [
+     "[\"decision\", 3, \"disabled\", \"seal_contract\", null, [], [], []]"
+    ]
+   ]
+  ],
+  "runs_checks": [
+   [
+    "replace",
+    [
+     "[\"decision\", 1, \"applied\", \"create_workspace\", null, [[\"create_workspace\", {}, null, false], [\"write_test_facts\", {}, null, false], [\"capture_baseline\", {}, null, false], [\"design_leaf_tests\", {}, null, false], [\"seal_contract\", {}, null, false]], [], []]"
+    ],
+    [
+     "[\"decision\", 1, \"applied\", \"create_workspace\", null, [[\"create_workspace\", {}, null, false], [\"capture_baseline\", {}, null, false], [\"design_leaf_tests\", {}, null, false], [\"seal_contract\", {}, null, false]], [], []]"
+    ]
+   ],
+   [
+    "replace",
+    [
+     "[\"start\", {\"index\": 1, \"round\": 1}, \"write_test_facts\"]",
+     "[\"op\", {\"index\": 1, \"round\": 1}, \"write_test_facts\", \"strategy:controller\", \"ok\", \"not_run\", {}, {}]",
+     "[\"start\", {\"index\": 2, \"round\": 1}, \"capture_baseline\"]",
+     "[\"op\", {\"index\": 2, \"round\": 1}, \"capture_baseline\", \"strategy:controller\", \"ok\", \"ready\", {}, {}]",
+     "[\"start\", {\"index\": 3, \"round\": 1}, \"design_leaf_tests\"]",
+     "[\"op\", {\"index\": 3, \"round\": 1}, \"design_leaf_tests\", \"strategy:controller\", \"ok\", \"not_run\", {}, {}]",
+     "[\"start\", {\"index\": 4, \"round\": 1}, \"seal_contract\"]",
+     "[\"op\", {\"index\": 4, \"round\": 1}, \"seal_contract\", \"strategy:controller\", \"ok\", \"done\", {}, {}]"
+    ],
+    [
+     "[\"start\", {\"index\": 1, \"round\": 1}, \"capture_baseline\"]",
+     "[\"op\", {\"index\": 1, \"round\": 1}, \"capture_baseline\", \"strategy:controller\", \"ok\", \"ready\", {}, {}]",
+     "[\"start\", {\"index\": 2, \"round\": 1}, \"design_leaf_tests\"]",
+     "[\"op\", {\"index\": 2, \"round\": 1}, \"design_leaf_tests\", \"strategy:controller\", \"ok\", \"not_run\", {}, {}]",
+     "[\"start\", {\"index\": 3, \"round\": 1}, \"seal_contract\"]",
+     "[\"op\", {\"index\": 3, \"round\": 1}, \"seal_contract\", \"strategy:controller\", \"ok\", \"done\", {}, {}]"
+    ]
+   ],
+   [
+    "replace",
+    [
+     "[\"op\", {\"index\": 2, \"round\": 2}, \"run_checks\", \"strategy:controller\", \"ok\", \"passed\", {}, {}]"
+    ],
+    [
+     "[\"op\", {\"index\": 2, \"round\": 2}, \"run_checks\", \"strategy:controller\", \"ok\", \"not_run\", {}, {}]"
+    ]
+   ]
+  ],
+  "saves_unchanged_drafts": [
+   [
+    "replace",
+    [
+     "[\"decision\", 1, \"applied\", \"create_workspace\", null, [[\"create_workspace\", {}, null, false], [\"write_test_facts\", {}, null, false], [\"capture_baseline\", {}, null, false], [\"design_leaf_tests\", {}, null, false], [\"seal_contract\", {}, null, false]], [], []]"
+    ],
+    [
+     "[\"decision\", 1, \"applied\", \"create_workspace\", null, [[\"create_workspace\", {}, null, false], [\"capture_baseline\", {}, null, false], [\"design_leaf_tests\", {}, null, false], [\"seal_contract\", {}, null, false]], [], []]"
+    ]
+   ],
+   [
+    "replace",
+    [
+     "[\"start\", {\"index\": 1, \"round\": 1}, \"write_test_facts\"]",
+     "[\"op\", {\"index\": 1, \"round\": 1}, \"write_test_facts\", \"strategy:controller\", \"ok\", \"not_run\", {}, {}]",
+     "[\"start\", {\"index\": 2, \"round\": 1}, \"capture_baseline\"]",
+     "[\"op\", {\"index\": 2, \"round\": 1}, \"capture_baseline\", \"strategy:controller\", \"ok\", \"ready\", {}, {}]",
+     "[\"start\", {\"index\": 3, \"round\": 1}, \"design_leaf_tests\"]",
+     "[\"op\", {\"index\": 3, \"round\": 1}, \"design_leaf_tests\", \"strategy:controller\", \"ok\", \"not_run\", {}, {}]",
+     "[\"start\", {\"index\": 4, \"round\": 1}, \"seal_contract\"]",
+     "[\"op\", {\"index\": 4, \"round\": 1}, \"seal_contract\", \"strategy:controller\", \"ok\", \"done\", {}, {}]"
+    ],
+    [
+     "[\"start\", {\"index\": 1, \"round\": 1}, \"capture_baseline\"]",
+     "[\"op\", {\"index\": 1, \"round\": 1}, \"capture_baseline\", \"strategy:controller\", \"ok\", \"ready\", {}, {}]",
+     "[\"start\", {\"index\": 2, \"round\": 1}, \"design_leaf_tests\"]",
+     "[\"op\", {\"index\": 2, \"round\": 1}, \"design_leaf_tests\", \"strategy:controller\", \"ok\", \"not_run\", {}, {}]",
+     "[\"start\", {\"index\": 3, \"round\": 1}, \"seal_contract\"]",
+     "[\"op\", {\"index\": 3, \"round\": 1}, \"seal_contract\", \"strategy:controller\", \"ok\", \"done\", {}, {}]"
+    ]
+   ],
+   [
+    "replace",
+    [
+     "[\"decision\", 5, \"applied\", \"compare_behavior\", \"verify\", [[\"compare_behavior\", {}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 5}, \"compare_behavior\"]",
+     "[\"op\", {\"index\": 0, \"round\": 5}, \"compare_behavior\", \"strategy:controller\", \"ok\", \"checks_passed\", {}, {}]",
+     "[\"decision\", 6, \"applied\", \"select_candidate\", \"deliver\", [[\"select_candidate\", {\"candidate_id\": \"candidate-2\", \"reason\": \"no_executed_failures\"}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 6}, \"select_candidate\"]",
+     "[\"op\", {\"index\": 0, \"round\": 6}, \"select_candidate\", \"strategy:controller\", \"ok\", \"selected\", {\"candidate_id\": \"candidate-2\", \"reason\": \"no_executed_failures\"}, {}]",
+     "[\"decision\", 7, \"applied\", \"deliver\", \"deliver\", [[\"deliver\", {\"reason\": \"no_executed_failures\"}, null, false]], [], []]",
+     "[\"start\", {\"index\": 0, \"round\": 7}, \"deliver\"]",
+     "[\"op\", {\"index\": 0, \"round\": 7}, \"deliver\", \"strategy:controller\", \"ok\", \"completed_with_gaps\", {\"reason\": \"no_executed_failures\"}, {\"gaps\": [\"installation_not_passed\"]}]"
+    ],
+    [
+     "[\"decision\", 5, \"disabled\", \"select_candidate\", null, [], [], []]",
+     "[\"start\", null, \"select_candidate\"]",
+     "[\"op\", null, \"select_candidate\", \"strategy:fixed\", \"ok\", \"selected\", {\"candidate_id\": \"candidate-2\", \"reason\": \"no_executed_failures\"}, {}]",
+     "[\"start\", null, \"deliver\"]",
+     "[\"op\", null, \"deliver\", \"strategy:fixed\", \"ok\", \"completed_with_gaps\", {\"reason\": \"no_executed_failures\"}, {\"gaps\": [\"installation_not_passed\"]}]"
+    ]
+   ]
+  ]
+ }
+}

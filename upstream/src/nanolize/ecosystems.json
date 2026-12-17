@@ -1,0 +1,94 @@
+{
+  "about": "What nanolize knows of an ecosystem by name (ecosystems.py). Data, so that an ecosystem is added without touching the program. The entry python names what the code does for Python today and changes none of it; node is the first other one. Every list of file names holds patterns of a file's own name (fnmatch, case as written); every suffix is lower case and starts with a dot; an interpreter is a pattern of a program's name (a regular expression matched whole, in any letter case, without a trailing .exe). lent_files names those of an ecosystem's verifier_files that an author is lent to read: the manifest and the compiler's configuration, which say what an author has to know (the module type, the entry points, the compiler's options, the dependencies) and which it does not write; never a lock file or a test runner's own configuration.",
+  "ecosystems": {
+    "python": {
+      "source_suffixes": [".py"],
+      "declaration_suffixes": [".pyi"],
+      "test_names": ["test_*.py", "*_test.py", "conftest.py"],
+      "manifests": ["pyproject.toml", "setup.py", "setup.cfg", "tox.ini", "Pipfile", "requirements*.txt"],
+      "lock_files": ["poetry.lock", "uv.lock", "Pipfile.lock"],
+      "version_files": [".python-version", ".tool-versions"],
+      "dependency_directories": [],
+      "verifier_files": ["pytest.ini", ".pytest.ini", "pytest.toml", ".pytest.toml"],
+      "lent_files": [],
+      "verifier_sections": {
+        "pyproject.toml": ["pytest", "tox"],
+        "setup.cfg": ["pytest", "tool:pytest", "tox:tox", "testenv", "testenv:*"],
+        "tox.ini": ["pytest", "tool:pytest"]
+      },
+      "interpreters": ["python(?:\\d+(?:\\.\\d+)*)?", "pypy\\d*"],
+      "launchers": ["tox", "nox"],
+      "knockouts": true,
+      "designs": true,
+      "designed_test": {
+        "runner": "pytest",
+        "directory": "tests/nanolize_contracts/{leaf}",
+        "name": "test_{stem}.py",
+        "pattern": "test_[a-z0-9_]+\\.py",
+        "argv": ["{python}", "-m", "pytest", "{test_file}", "--junitxml={junit_path}"],
+        "report": "junit"
+      },
+      "failure_reader": "pytest"
+    },
+    "node": {
+      "source_suffixes": [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"],
+      "declaration_suffixes": [".d.ts", ".d.mts", ".d.cts"],
+      "test_names": ["*.test.*", "*.spec.*"],
+      "manifests": ["package.json"],
+      "lock_files": ["package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lock", "bun.lockb"],
+      "version_files": [".nvmrc", ".node-version", ".tool-versions"],
+      "dependency_directories": ["node_modules"],
+      "verifier_files": ["package.json", "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml",
+                         "bun.lock", "bun.lockb", "pnpm-workspace.yaml", ".npmrc", ".yarnrc", ".yarnrc.yml",
+                         "tsconfig*.json", "jsconfig*.json", "vite.config.*", "vitest.config.*", "vitest.workspace.*",
+                         "jest.config.*", ".mocharc.*", "babel.config.*", ".babelrc", ".babelrc.*",
+                         ".env", ".env.*", "postcss.config.*", ".swcrc"],
+      "lent_files": ["package.json", "tsconfig*.json", "jsconfig*.json"],
+      "verifier_sections": {},
+      "interpreters": ["node", "nodejs"],
+      "launchers": ["npm", "npx", "yarn", "pnpm", "bun", "bunx"],
+      "knockouts": true,
+      "designs": true,
+      "designed_test": {
+        "runner": "vitest",
+        "directory": "tests/nanolize_contracts/{leaf}",
+        "name": "{stem}.test.ts",
+        "pattern": "[a-z0-9_]+\\.test\\.ts",
+        "argv": ["node", "node_modules/vitest/vitest.mjs", "run", "{test_file}", "--reporter=junit",
+                 "--outputFile={junit_path}"],
+        "report": "junit"
+      },
+      "designed_alternatives": [
+        {
+          "runner": "jest",
+          "directory": "tests/nanolize_contracts/{leaf}",
+          "name": "{stem}.test.js",
+          "pattern": "[a-z0-9_]+\\.test\\.js",
+          "argv": ["node", "node_modules/jest/bin/jest.js", "{test_file}", "--ci", "--roots",
+                   "tests/nanolize_contracts", "--testMatch", "**/tests/nanolize_contracts/**/*.test.js", "--json",
+                   "--outputFile={junit_path}"],
+          "report": "jest"
+        }
+      ],
+      "failure_reader": "vitest"
+    },
+    "go": {
+      "source_suffixes": [".go"],
+      "declaration_suffixes": [],
+      "test_names": ["*_test.go"],
+      "manifests": ["go.mod"],
+      "lock_files": ["go.sum"],
+      "version_files": [],
+      "dependency_directories": [],
+      "verifier_files": ["go.mod", "go.sum", "go.work", "go.work.sum"],
+      "lent_files": ["go.mod"],
+      "verifier_sections": {},
+      "interpreters": ["go"],
+      "launchers": [],
+      "knockouts": false,
+      "designs": false,
+      "designed_test": null,
+      "failure_reader": "go"
+    }
+  }
+}

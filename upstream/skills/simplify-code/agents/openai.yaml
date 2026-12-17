@@ -1,0 +1,4 @@
+interface:
+  display_name: "nanolize Code Simplifier"
+  short_description: "Simplify source code with behavior evidence"
+  default_prompt: "Use $simplify-code to simplify this repository's requested scope and verify the change against its original behavior."

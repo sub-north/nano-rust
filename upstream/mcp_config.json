@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "nanolize": {
+      "command": "python3",
+      "args": [
+        "${PLUGIN_ROOT}/scripts/plugin_mcp_launcher.py"
+      ]
+    }
+  }
+}

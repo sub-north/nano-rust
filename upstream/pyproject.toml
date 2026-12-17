@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nanolize"
+version = "1.0"
+description = "Evidence-backed code simplification tools for coding agents"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+authors = [{name = "nanolize contributors"}]
+dependencies = ["mcp>=2.3,<3", "tiktoken==0.12.0"]
+
+[project.urls]
+Homepage = "https://nvlabs.github.io/nanolize/"
+Repository = "https://github.com/NVlabs/nanolize"
+Issues = "https://github.com/NVlabs/nanolize/issues"
+
+[project.scripts]
+nanolize = "nanolize.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+nanolize = ["assets/*.html", "assets/*.css", "assets/*.js", "assets/*.json", "assets/*.txt",
+            "tokenizer/cl100k_base.tiktoken", "tokenizer/README.md", "keep_rule.json", "ecosystems.json", "languages.json",
+            "own_release_watch.cjs", "benchmark_idioms.json",
+            "compiled/assets/*/*", "compiled/assets/*/*/*"]
+"nanolize.prompts" = ["README.md", "prompts.json"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I"]

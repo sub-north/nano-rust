@@ -1,0 +1,4 @@
+interface:
+  display_name: "nanolize"
+  short_description: "Start a nanolize run on a folder with defaults"
+  default_prompt: "$nanolize ."

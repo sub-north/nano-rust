@@ -1,0 +1,24 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "nanolize",
+  "displayName": "nanolize",
+  "version": "1.0",
+  "description": "Plan capability trees and source budgets, then simplify retained behavior with frozen verification.",
+  "author": {
+    "name": "nanolize contributors"
+  },
+  "repository": "https://github.com/NVlabs/nanolize",
+  "license": "Apache-2.0",
+  "keywords": [
+    "code-simplification",
+    "refactoring",
+    "verification",
+    "capability-graph",
+    "mcp"
+  ],
+  "suggestedPrompts": [
+    "/nanolize .",
+    "Use /nanolize-run to simplify this repository and open the live progress page.",
+    "Use /simplify-code to plan this repository's capability tree."
+  ]
+}

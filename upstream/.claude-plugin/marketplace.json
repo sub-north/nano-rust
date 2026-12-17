@@ -1,0 +1,15 @@
+{
+  "name": "nanolize",
+  "description": "nanolize for Claude Code: plan a repository's capability graph, choose a scope, and let a fresh author rewrite it against frozen checks.",
+  "owner": {
+    "name": "nanolize contributors"
+  },
+  "plugins": [
+    {
+      "name": "nanolize",
+      "source": "./",
+      "description": "Plan capability trees and source budgets, then simplify retained behavior with frozen verification.",
+      "category": "development"
+    }
+  ]
+}
