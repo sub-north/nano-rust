@@ -124,6 +124,10 @@ fn fresh_owned(live:&Value,measured:&Value)->Result<Value>{
 }
 
 pub(crate) fn projection(case:&Value,rules:&Value)->Result<Value>{
+    projection_with_trace(case,rules,true)
+}
+
+pub(crate) fn projection_with_trace(case:&Value,rules:&Value,trace:bool)->Result<Value>{
     let root=Path::new(case["root"].as_str().context("Invalid controlled folder")?);
     let raw=&case["raw"];
     let repo=crate::snapshot::read(root,".")?;
@@ -213,8 +217,10 @@ pub(crate) fn projection(case:&Value,rules:&Value)->Result<Value>{
         if !inferred_modern{left_out.clear();}
         let trace_fields: &[&str] = if case["with_es_imports"] == true { &[] } else if case["with_static_cut"] == true { &["file_imports"] } else if case["with_check_scope"] == true { &["file_imports", "scopes"] } else { &["file_imports", "scopes", "checks"] };
         let earliest=trace_fields.iter().copied().find(|key|live[*key]!=saved[*key]);
-        println!("TRACE {}: saved carry policy {}; first unchecked field difference in this invocation: {}",
-            case["case"],if inferred_modern {"modern"}else{"legacy"},earliest.unwrap_or("none observed"));
+        if trace {
+            println!("TRACE {}: saved carry policy {}; first unchecked field difference in this invocation: {}",
+                case["case"],if inferred_modern {"modern"}else{"legacy"},earliest.unwrap_or("none observed"));
+        }
     } else if case["carry_follows_selection"].as_bool()==Some(false) {
         left_out.clear();
     }

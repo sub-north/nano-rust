@@ -223,7 +223,11 @@ fn compile_plain(plan:&Value,author_budget:&Value)->Result<Value>{
 }
 
 pub(super) fn compile(row:&Value,rules:&Value)->Result<(Value,Value)>{
-    let original=crate::selected_carry_budget_tests::projection(row,rules)?;
+    compile_with_trace(row,rules,true)
+}
+
+pub(super) fn compile_with_trace(row:&Value,rules:&Value,trace:bool)->Result<(Value,Value)>{
+    let original=crate::selected_carry_budget_tests::projection_with_trace(row,rules,trace)?;
     let mut plan=original["replayed_plan"].clone();
     let enrichment=row.get("enrichment").filter(|extra|!extra.is_null());
     if let Some(enrichment)=enrichment {

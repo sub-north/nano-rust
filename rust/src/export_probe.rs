@@ -103,7 +103,7 @@ fn action(args:&Args)->Result<String>{
     ensure!(submitted==row["compiled_plan"],"Plan does not match the verified frozen fixture");
     let source=public_source(&runner,index,row)?;
     let _held_source=hold_probe_source(&source).map_err(|_|anyhow::anyhow!("The pinned public source fixture must be ordinary local NTFS"))?;
-    let (frozen,package)=super::compile_knowledge_tests::compile(row,&reference["rules"])
+    let (frozen,package)=super::compile_knowledge_tests::compile_with_trace(row,&reference["rules"],false)
         .map_err(|_|anyhow::anyhow!("Fresh source no longer supports the verified frozen fixture"))?;
     super::compile_knowledge_tests::exact_frozen_plan(&frozen,row)
         .map_err(|_|anyhow::anyhow!("Fresh source does not match the verified frozen fixture"))?;
