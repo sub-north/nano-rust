@@ -9,12 +9,12 @@ Sub Nano Rust is a native Rust CLI rewrite of [NVlabs Nanolize](https://github.c
 
 ## Status: native Rust scope verified
 
-`nanolize scope-verify` on branch `candidate/rust` at commit `9d0fc663f7b2d92d659aa7d6e92f909a73fa618b` against baseline `89e9547ffbbb4b1ab56df8299003492e` reports:
+`nanolize scope-verify` on branch `candidate/rust` at commit `91e7abb5ac35d07aca588b06e42a7b3a5b30b12c` against baseline `89e9547ffbbb4b1ab56df8299003492e` reports:
 
 - status `checks_passed`, `verification_scope: full`
 - 10/10 frozen checks passed, 0 blocking issues
 - obligation ledger complete: verified 7, retired 5
-- `budget_status: met`: 1,177,902 comparison tokens vs 9,516,565 baseline tokens (target 4,758,282), `target_met: true`
+- `budget_status: met`: 1,234,024 comparison tokens vs 9,516,565 baseline tokens (target 4,758,282), `target_met: true`
 - leaf coverage status `ready` (non-strict)
 
 Frozen checks passed:
@@ -37,22 +37,24 @@ The candidate is a Python-free tree: the original Python runtime has been remove
 - `rust/src` contains native Rust modules for snapshots, Python syntax and analysis, discovery, planning, full native `scope_check` attach/public output, HTML rendering and the CLI command entry points.
 - Full-repo parity for `inspect`, `discover`, `count-tokens` and `plan` (core/all scope, check classification, full native `scope_check` attach/public output and HTML rendering).
 - Native `scope-audit` covers Python tests, ES-module tests and designed compiled files, with parity fixtures.
-- Native `job_runtime.rs` core: configuration/state, append-only ledger with request replay, SHA-256 artifact records, workspaces and deterministic runner steps.
+- Native `job_runtime.rs` core: configuration/state, append-only ledger with request replay, SHA-256 artifact records, workspaces and deterministic runner steps, wired into CLI commands `job-init`, `job-state`, `job-step`, `job-run`, `job-journal` and `job-artifact`.
+- Native runner cores in `rust/src/runners.rs`: JUnit XML parse/summarize/write/compare; scenario record/compare/run process-only.
 - Native `job-tools` catalog (40 tools, no embedded JSON snapshot).
 - Native CLI wiring:
-  - `serve`: native MCP stdio server over the full 51-tool operation catalog, with exact catalog digest `86d44433067e9d6d315844ef14e35788f0ea18c60383eb4071199ad978db88c4`; `tools/list` returns 51 tools and `tools/call` now wires 5 tools (`operation_identity`, `propose_test_environment`, `query_agent_knowledge`, `capability_preview_status`, `execution_review_status`).
-  - `baseline` and `verify`: backed by the native verification core (check validation, execution and stability; native baseline/verify roundtrip). Verification check fields now cover `runtime`, `env`, `env_allowlist`, `gpus`, `network`, `sandbox`, `scenario`, `assets`, `caches` and `dependencies`, with `env`/`env_allowlist` applied at execution.
+  - `serve`: native MCP stdio server over the full 51-tool operation catalog, with exact catalog digest `86d44433067e9d6d315844ef14e35788f0ea18c60383eb4071199ad978db88c4`; `tools/list` returns 51 catalog tools and `tools/call` is natively wired for 15 catalog tools.
+    - 6 CLI-backed: `inspect_repository`, `discover_capabilities`, `plan_capabilities`, `audit_check_scope`, `capture_baseline`, `verify_repository`.
+    - 9 in-process: `operation_identity`, `propose_test_environment`, `query_agent_knowledge`, `capability_preview_status`, `stop_capability_preview`, `execution_review_status`, `task_doctor`, `job_state`, `job_operation` (`step` action).
+  - `baseline` and `verify`: backed by the native verification core (check validation, execution and stability; native baseline/verify roundtrip). Verification check fields now cover `runtime`, `env`, `env_allowlist`, `gpus`, `network`, `sandbox`, `scenario`, `assets`, `caches` and `dependencies`. `env`/`env_allowlist` are enforced at execution; `gpus` gets a preflight refusal plus notice; `network: false` is a fail-closed refusal (no OS network sandbox); `sandbox` detects `bwrap` but does no wrapping and refuses strict mode; `dependencies` are validated and staged into a private temp directory; `runtime` is a preflight guard (interpreter shape + forbidden native scan); `assets`/`caches`/`scenario` are validated only.
   - `identity --catalog`.
-- Test suite: 45 library tests plus 12 binary tests covering the verification/MCP/runtime core and CLI behavior.
+- Test suite: 64 library tests plus 15 binary tests covering the verification/MCP/runtime/runner core and CLI behavior.
 - Commands also include `prompts list`, `job-tools`, `identity` and `workflow`.
 
 ### Remaining limits
 
-- MCP `tools/call` wires 5 tools; the other 46 catalog tools still return explicit not-yet-wired errors.
-- `runtime`, `sandbox`, network and dependency-lending settings are validated but not enforced at execution.
-- Runtime provenance auditing and the compiled, scenario and JUnit runners are not ported.
-- The `job_runtime` core is not wired into CLI/MCP agent execution.
-- The live review/job runtime (agent sessions, git worktrees/checkpoints and full check execution) is not ported.
+- 36 catalog MCP tools still return explicit not-yet-wired errors: live review/job service and agent runners, git worktree/branch operations, codegraph, evidence store/bundles, environment/venv preparation, report/GitHub publishing, preview sharing, dashboards, process supervisor, performance claims, contract/knowledge builders and scoped capability verification.
+- `job_operation` implements only the `step` action; the job CLI persists deterministic state, ledger and artifacts but does not spawn agents, run real git worktrees/checkpoints or execute checks from job steps.
+- Runners cover pragmatic JUnit XML and scenario process-only behavior (no PTY, fixtures or function dispatch).
+- `sandbox` has no real `bwrap` wrapping; the runtime guard is preflight only; `assets`/`caches`/`scenario` are validated only.
 - `propose_test_environment` is simplified (filesystem walk, not git); `query_agent_knowledge` is simplified.
 - `scope-audit` uses an ES-module lexical fallback and covers common compiled forms.
 - `scope_check` covers the no-structure-index path.
