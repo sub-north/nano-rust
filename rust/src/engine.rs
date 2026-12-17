@@ -105,7 +105,7 @@ pub fn operate(app: &Path, action: &str, mut data: Value) -> Result<Value> {
             let manifest: Value = serde_json::from_slice(&std::fs::read(app.join(map))?)?;
             return Ok(json!({"path":app.join(root),"manifest":manifest}));
         }
-        "plan" | "scan" | "inspect" => {}
+        "plan" | "scan" | "inspect" | "discover" => {}
         _ => bail!("Unknown action"),
     }
     let root = repository(&data["path"])?;
@@ -133,6 +133,9 @@ pub fn operate(app: &Path, action: &str, mut data: Value) -> Result<Value> {
         };
         let html = crate::planner::render(&repo, &map)?;
         return Ok(json!({"manifest":map,"html":html}));
+    }
+    if action == "discover" {
+        return Ok(discovery::discover(&repo));
     }
     let report = inspect(&repo.snapshot()?, limit);
     if action == "inspect" {

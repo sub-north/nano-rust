@@ -1,0 +1,33 @@
+name: Native Rust parity
+on:
+  push:
+    branches: ['parity/native-cli']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Build and test native Rust
+        shell: pwsh
+        run: |
+          cargo test --locked --release --manifest-path rust/Cargo.toml
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo build --locked --release --manifest-path rust/Cargo.toml
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Run pinned upstream tests and CLI oracle
+        shell: pwsh
+        run: |
+          py -3.11 -m venv .venv
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $python = Resolve-Path .venv/Scripts/python.exe
+          & $python -m pip install 'mcp>=2.3,<3' 'tiktoken==0.12.0' pywin32
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $env:PYTHONPATH = (Resolve-Path upstream/src).Path
+          & $python -X utf8 -m unittest discover -s upstream/tests -p test_analysis.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $python -IB -X utf8 verification/verify.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }

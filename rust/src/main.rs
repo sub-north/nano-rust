@@ -12,6 +12,7 @@ mod engine;
 mod native_tests;
 mod node;
 mod planner;
+mod read_only_cli;
 use anyhow::Result;
 use serde_json::Value;
 
@@ -25,14 +26,19 @@ fn request() -> Result<()> {
 }
 #[tokio::main(worker_threads = 2)]
 async fn main() {
-    if std::env::args().nth(1).as_deref() == Some("--json") {
+    let mut args = std::env::args().skip(1);
+    let first = args.next();
+    if let Some(command @ ("inspect" | "discover")) = first.as_deref() {
+        std::process::exit(read_only_cli::run(command, args.collect()));
+    }
+    if first.as_deref() == Some("--json") {
         if let Err(err) = request() {
             eprintln!("{err:#}");
             std::process::exit(1)
         }
         return;
     }
-    let test = std::env::args().nth(1).as_deref() == Some("--serve");
+    let test = first.as_deref() == Some("--serve");
     if let Err(err) = desktop::run(test).await {
         if test {
             eprintln!("{err:#}")

@@ -29,6 +29,15 @@ The first optional argument overrides the executable and the second sets the out
 - Fixtures exercise empty repositories, Python syntax errors, duplicate bodies, nested control flow, circular imports, JavaScript and TypeScript imports in a Node package, non-ASCII paths, scope boundaries and limit validation. A source marker catches accidental execution.
 - Rust tests cover deep import graphs, nested functions, Node imports, path and limit validation, malformed capability hierarchies and safe JSON insertion into the viewer.
 
+## Read-only CLI parity
+
+The native executable accepts `inspect [PATH] [--scope DIR] [--limit N] [--json]` and
+`discover [PATH] [--json]`. Both map to the read-only Rust engine without invoking Python or target
+code. The `--json` stdin protocol and no-argument desktop launch remain unchanged. Direct discovery
+currently supports automatic entrypoints only and rejects explicit `--entrypoint` selections.
+The comparison harness exercises these commands using the published upstream example and
+Nanolize source in addition to inspecting the existing JSON protocol.
+
 ## Limits of this test branch
 
 The port targets the desktop's read-only operations and all-features planner. It does not implement upstream agent execution, CLI orchestration, test runners or MCP services. The upstream viewer and its interactive scope controls remain unchanged.
