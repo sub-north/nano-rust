@@ -76,7 +76,7 @@ fn call(session:&Session,params:&Value)->Value{
         session.discovery.clone()
     };
     let text=report.to_string();
-    if text.len()>4*1024*1024{return failed("Report exceeds read-only response limit")}
+    if text.len()>16*1024*1024{return failed("Report exceeds read-only response limit")}
     json!({"content":[{"type":"text","text":text}],"structuredContent":report,"isError":false})
 }
 

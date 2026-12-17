@@ -18,7 +18,7 @@ complete contracts. Both require the exact canonical startup path. Only
 `inspect_repository` (scope ".", limit 1–100, default 20) and
 `discover_capabilities` (path only) are advertised. Explicit selectors, file
 output, oversized discovery lists, other tools, dynamic refresh, cancellation
-and alternative protocol versions remain out of scope. Responses above 4 MiB
+and alternative protocol versions remain out of scope. Responses above 16 MiB
 of serialized tool data are refused; frames above 1 MiB terminate the session.
 A distinct server identity and narrower schemas communicate this subset.
 
