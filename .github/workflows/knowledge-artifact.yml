@@ -1,0 +1,66 @@
+name: Native exact knowledge artifact bytes
+on:
+  push:
+    branches: ['parity/native-knowledge-artifact']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - name: Record pinned package artifact bytes and exclusive behavior
+        shell: bash
+        run: |
+          mkdir -p test-evidence
+          python -m venv .venv
+          .venv/bin/python -m pip install 'mcp==2.3.0' 'tiktoken==0.12.0' pillow
+          code=0
+          .venv/bin/python verification/make_knowledge_contract_cases.py --repo . --output temp-reference.json >test-evidence/artifact-oracle.log 2>&1 || code=$?
+          if test "$code" -eq 0; then
+            .venv/bin/python verification/make_knowledge_artifact_oracle.py --repo . --oracle temp-reference.json --output test-evidence/artifact-expected.json >>test-evidence/artifact-oracle.log 2>&1 || code=$?
+          fi
+          cat test-evidence/artifact-oracle.log
+          .venv/bin/python verification/proof.py --title 'NVIDIA exact knowledge artifact reference' --source 'GitHub Actions Ubuntu reference' --exit-code "$code" test-evidence/artifact-oracle.log test-evidence/artifact-oracle.png
+          exit "$code"
+      - name: Retain reference cases and actual proof
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: upstream-knowledge-artifact-evidence
+          path: test-evidence/
+  windows:
+    runs-on: windows-latest
+    needs: reference
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: upstream-knowledge-artifact-evidence
+          path: reference-output
+      - name: Verify exact serialized bytes and round-trip on Windows
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          New-Item -ItemType Directory -Force test-evidence | Out-Null
+          $env:SUB_NANO_ARTIFACT_ORACLE = (Resolve-Path reference-output/artifact-expected.json).Path
+          cargo test --locked --release --manifest-path rust/Cargo.toml knowledge_artifact -- --nocapture 2>&1 | Tee-Object test-evidence/artifact-native.log
+          $code = $LASTEXITCODE
+          ./verification/proof.ps1 -Name 'Exact native knowledge artifact bytes' -Log test-evidence/artifact-native.log -ExitCode $code -Output test-evidence/artifact-native.png
+          exit $code
+      - name: Retain raw test log and proof PNG
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-knowledge-artifact-evidence
+          path: test-evidence/
