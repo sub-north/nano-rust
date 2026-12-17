@@ -26,7 +26,8 @@ def main():
 
     file=upstream/"tests"/"test_knowledge.py"
     tree=ast.parse(file.read_text(encoding="utf-8"))
-    functions={node.name:node for node in ast.walk(tree) if isinstance(node,ast.FunctionDef)}
+    tests=next(node for node in tree.body if isinstance(node,ast.ClassDef) and node.name=="KnowledgeTests")
+    functions={node.name:node for node in tests.body if isinstance(node,ast.FunctionDef)}
     original_test=assigned(functions["setUp"],"self.manifest")
     understanding=assigned(functions["test_graph_relationships_are_evidence_with_their_counts_and_no_requirement"],"understanding")
     examples=upstream/"examples"
