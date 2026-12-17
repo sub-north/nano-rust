@@ -20,6 +20,10 @@ mod knowledge_envelope;
 mod knowledge_envelope_tests;
 #[cfg(test)]
 mod knowledge_privacy;
+#[cfg(test)]
+mod knowledge_directory;
+#[cfg(test)]
+mod knowledge_directory_tests;
 use anyhow::Result;
 use serde_json::Value;
 

@@ -34,7 +34,7 @@ const KINDS: &[&str] = &[
     "interface", "data", "behavior", "compatibility", "invariant", "example", "acceptance", "unknown",
 ];
 
-fn fields<'a>(
+pub(crate) fn fields<'a>(
     value: &'a Value, required: &[&str], optional: &[&str], label: &str,
 ) -> Result<&'a Map<String, Value>> {
     let object = value.as_object().with_context(|| format!("Invalid {label} fields"))?;
@@ -263,6 +263,7 @@ pub(crate) fn verify(input: &[u8]) -> Result<()> {
             "Invalid excluded capability count");
     }
     text(&package["overview"],8000,"overview")?;
+    crate::knowledge_directory::verify_policy(&package,graph)?;
     Ok(())
 }
 
