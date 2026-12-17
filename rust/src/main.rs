@@ -39,6 +39,8 @@ mod selected_checks_tests;
 mod static_cut_tests;
 #[cfg(test)]
 mod static_es_imports_tests;
+#[cfg(test)]
+mod rule2_scope_tests;
 #[cfg(any(test, all(windows, feature="native-knowledge-cli")))]
 mod knowledge_envelope;
 #[cfg(test)]

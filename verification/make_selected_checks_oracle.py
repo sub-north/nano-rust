@@ -14,10 +14,12 @@ def main():
     p.add_argument("--output",type=Path,required=True)
     p.add_argument("--with-static-cut", action="store_true")
     p.add_argument("--with-es-imports", action="store_true")
+    p.add_argument("--with-rule2-partition", action="store_true")
     args=p.parse_args()
     repo=args.repo.resolve()
     sys.path.insert(0,str(repo/"upstream/src"))
     from nanolize.capabilities import carried_paths, plan_capabilities
+    from nanolize.scopes import _scopes, circles, partition
     from nanolize.knowledge import _validated_plan
     from nanolize.code_size import TOKENIZER, BINARY_ASSETS, DOCUMENT_NAMES, DOCUMENT_SUFFIXES, FREE_CATEGORIES
     from nanolize.ecosystems import ECOSYSTEMS
@@ -154,6 +156,25 @@ def main():
                      "capabilities":[{"id":"core","label":"Retain runtime source","paths":["packages","outside"],"required":True}],
                      "checks":[]}
         inputs.append(("one labeled nested Node package ES import probe",es_root,es_manifest,[],50,True,[]))
+    if args.with_rule2_partition:
+        # A different two-capability manifest on the original, unmodified public
+        # example; no generated program source and no test commands run.
+        base_two={"schema_version":1,"name":"Word count: two owner scopes",
+                  "goal":"Bind counting, shared normalization and reporting to their actual original files",
+                  "capabilities":[
+                      {"id":"count","label":"Keep counting and normalization","paths":["core.py","shared.py"],"required":True},
+                      {"id":"report","label":"Keep optional reporting","paths":["report.py"],"depends_on":["count"]},
+                  ],
+                  "checks":deepcopy(word["checks"])}
+        for check in base_two["checks"]:
+            check["capabilities"]=["report" if item=="report" else "count" for item in check["capabilities"]]
+        cycle=deepcopy(base_two)
+        cycle["capabilities"][0]["depends_on"]=["report"]
+        inputs.extend([
+            ("public two-cap scope, acyclic and retained",word_orig,base_two,[],50,True,[]),
+            ("public two-cap scope, optional owner removed",word_orig,base_two,["report"],50,True,[]),
+            ("public two-cap scope, dependency cycle",word_orig,cycle,[],50,True,[]),
+        ])
     cases=[]
     for label,root,raw,excluded,rate,modern,left in inputs:
         plan=plan_capabilities(root,raw,excluded=excluded,retain_percent=rate,_carry_follows_selection=modern)
@@ -162,6 +183,20 @@ def main():
         result={key:valid[key] for key in ("selection","source_budget","baseline","protected_configuration_files","complete","warnings")}
         if args.with_static_cut: result["scopes"]=valid["scopes"]
         if args.with_es_imports: result["file_imports"]=valid["file_imports"]
+        scope_limit=None
+        if args.with_rule2_partition:
+            if label.startswith("public two-cap scope"): scope_limit=130
+            inside=_scopes(valid,scope_limit)
+            result["scope_partition"]={"internal":inside,"public":partition(valid,scope_limit),"circles":circles(valid)}
+            print(f"PASS original rule-2 scope partition: {label}; cap={scope_limit}; {result['scope_partition']['public']}")
+            if label.endswith("acyclic and retained"):
+                assert len(inside)>=2 and any(scope.get("parts",0)>1 for scope in inside),inside
+                assert set(valid["selection"]["kept"])=={"count","report"} and any(scope["after"] for scope in inside)
+            if label.endswith("optional owner removed"):
+                assert valid["selection"]["removed"]==["report"] and all("report.py" not in scope["files"] for scope in inside)
+            if label.endswith("dependency cycle"):
+                assert result["scope_partition"]["circles"]==[["count","report"]] and len(valid["warnings"])==1
+                print("PASS original warning binds precisely the public two-cap dependency cycle")
         result.update(checks=valid["checks"],unverified_capabilities=valid["unverified_capabilities"],
                       author_budget=author_budget(valid),carried_paths=carried_paths(valid),
                       carried_paths_measured=carried_paths(valid,measured=True),
@@ -174,7 +209,7 @@ def main():
                   ("source_budget","target_lines"),
               ]}
         cases.append(dict(case=label,root=str(root),raw=raw,excluded=excluded,rate=rate,carry_follows_selection=modern,budget_double_bits=bits,
-                          saved_plan=plan,with_check_scope=True,with_static_cut=args.with_static_cut,with_es_imports=args.with_es_imports,
+                          saved_plan=plan,with_check_scope=True,with_static_cut=args.with_static_cut,with_es_imports=args.with_es_imports,with_rule2_partition=args.with_rule2_partition,scope_limit=scope_limit,
                           expected=result,expected_inventory=valid["inventory"],expected_measurement=valid["size_measurement"],
                           original_ownership=[{k:v for k,v in row.items() if k in ("id","paths","files")} for row in plan["capabilities"]]))
         print(f"PASS pinned {label}; left_out={left}; source={valid['selection']['source_tokens']}; "
@@ -185,7 +220,7 @@ def main():
         assert "kit/isolated.h" not in authored["selection"]["retained_files"]
         print("PASS original cut keeps static edges in full inventory after optional owner removal; ignores self, ambiguity, and standard angle shadow")
     if args.with_es_imports:
-        es=cases[-1]["saved_plan"]
+        es=cases[9]["saved_plan"]
         prefix="packages/client/src/"
         expected={prefix+"entry.ts":[prefix+file for file in [
             "bridge.d.ts","bridge.js","late.js","public.js","shared.ts","side-effect.js"
@@ -241,13 +276,27 @@ def main():
         print("PASS original rejects a self-edge in frozen includes")
     if args.with_es_imports:
         title="saved ES import cannot repeat a source target"
-        candidate=deepcopy(cases[-1]["saved_plan"])
+        candidate=deepcopy(cases[9]["saved_plan"])
         targets=candidate["file_imports"]["packages/client/src/entry.ts"]
         targets.insert(0,targets[0])
         try: _validated_plan(candidate)
-        except ValueError as err: tampered.append({"case":title,"base_case":len(cases)-1,"saved_plan":candidate,"upstream_error":str(err)})
+        except ValueError as err: tampered.append({"case":title,"base_case":9,"saved_plan":candidate,"upstream_error":str(err)})
         else: raise AssertionError("Original accepted a duplicate saved import")
         print("PASS original rejects a repeated source edge in frozen imports")
+    graph_refusals=[]
+    if args.with_rule2_partition:
+        for title, raw, edit, excluded in [
+            ("unresolved dependency",base_two,lambda m:m["capabilities"][1].update(depends_on=["nonexistent"]),[]),
+            ("self dependency",base_two,lambda m:m["capabilities"][1].update(depends_on=["report"]),[]),
+            ("required owner removed through cycle",cycle,lambda m:None,["report"]),
+        ]:
+            bad=deepcopy(raw)
+            edit(bad)
+            try: plan_capabilities(word_orig,bad,excluded=excluded)
+            except ValueError as err: graph_refusals.append(dict(case=title,root=str(word_orig),raw=bad,excluded=excluded,rate=50,
+                with_check_scope=True,with_static_cut=True,with_es_imports=True,with_rule2_partition=True,upstream_error=str(err)))
+            else: raise AssertionError("Original accepted an invalid dependency graph")
+            print(f"PASS original exact graph refusal: {title}")
     refused=[]
     for label,carry,excluded,rate in [
         ("duplicate raw carry",["core.py","core.py"],[],50),
@@ -274,7 +323,7 @@ def main():
                 "declarations":v.declaration_suffixes,"verifier":v.verifier_files} for k,v in ECOSYSTEMS.items()}}
     args.output.parent.mkdir(parents=True,exist_ok=True)
     args.output.write_text(canonical(dict(pin="749b983b059d8ccc957b9e717709bb68a011b1b7",
-                                            cases=cases,refused=refused,saved_refusals=tampered,invalid_checks=invalid_checks,rules=rules))+"\n",encoding="utf-8")
+                                            cases=cases,refused=refused,saved_refusals=tampered,invalid_checks=invalid_checks,graph_refusals=graph_refusals,rules=rules))+"\n",encoding="utf-8")
 
 if __name__=="__main__":
     main()
