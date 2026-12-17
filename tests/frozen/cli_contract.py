@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -246,6 +247,11 @@ def case_run_presentation_plan_html() -> None:
                 str(directory).replace("\\", "\\\\"),
             ):
                 text = text.replace(variant, "<TMP>")
+            text = re.sub(
+                r'("git_head":\s*)(?:null|"[0-9a-fA-F]{7,64}")',
+                r'\1"<GIT_HEAD>"',
+                text,
+            )
             rendered.append(text)
     if rendered[0] != rendered[1]:
         sys.stderr.write("plan HTML is not deterministic across runs\n")

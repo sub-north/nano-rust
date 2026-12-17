@@ -11,13 +11,17 @@ Part of the Sub Nano family: [Rust](https://github.com/sub-north/sub-nano-rust) 
 
 Sub Nano Rust is the full Rust rewrite of [NVlabs Nanolize](https://github.com/NVlabs/nanolize), built the way Nanolize prescribes in [Nanolize Code with Agents](https://arxiv.org/abs/2612.10354) and the [Nanolize docs](https://nvlabs.github.io/nanolize/doc/). Nanolize is the guide: its run flow, scope selection and frozen behavior checks decide what is kept, what is dropped and what passes. The goal is not a desktop slice or a per-function hybrid; it is the whole Nanolize capability surface living in Rust with no Python runtime.
 
-## Status: full rewrite in progress
+## Status: first native Rust pass verified
 
-The repository previously held a native Rust desktop port of the Nanolize viewer and planner. That port is an earlier partial attempt; its upstream checkout was removed from `main` and its history is preserved under the tag `reference/nanolize-port-main`.
+The Rust implementation in `rust/` now serves the Nanolize CLI in Rust: `inspect`, `discover`, `count-tokens`, `plan` (core/all scope, check classification, scope-check summary and HTML plan rendering), `scope-audit`, `prompts list`, `job-tools`, `identity` and `workflow`. `nanolize scope-verify` against the frozen baseline reports `checks_passed`: all 10 frozen checks pass on the Rust binary.
 
-- `rust/` — the existing Rust viewer/planner port, kept as a seed while the full rewrite replaces it.
-- `verification/` — the oracle harness and recorded results for that port.
-- The original NVlabs Nanolize source is not shipped on `main`. It remains the reference and the frozen-check oracle; the same content is kept outside the repository for harness use.
+The remaining work is the rest of the selected runtime surface: removing the Python original from the candidate, replacing every selected capability with the Rust implementation, strengthening leaf validity evidence and meeting the token budget. Sub Nano C++ and Sub Nano Ultra follow after this edition is complete.
+
+- `rust/` — native Rust CLI (snapshot, syntax, analysis, discovery, planning, rendering and the command entry points); `rust/assets` and `rust/data` hold the web assets and static catalog data it serves.
+- `tests/frozen/cli_contract.py` and `examples/capability_project` — frozen behavior checks and fixture carried from the original.
+- `verification/` — historical oracle harness for the earlier desktop viewer/planner port.
+
+The original NVlabs Nanolize source is not shipped on `main`. It remains the reference and the frozen-check oracle; the same content is kept outside the repository for harness use.
 
 ## Rewrite rules
 
