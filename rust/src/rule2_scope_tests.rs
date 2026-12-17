@@ -405,3 +405,38 @@ pub(crate) fn warnings(base:&Value, projected:&Value)->Result<Value>{
     }
     Ok(json!(found))
 }
+
+
+// Original pre-rule packing, for the uncut historical receipts verified by
+// this lab. No modern SCC placement, layer merging, or fabricated cut key.
+pub(crate) fn historical_unsplit(rows:&[Value],measured:&Value,replayed:&Value,projection:&Value)->Result<Value>{
+    ensure!(replayed.get("scopes").is_none(),"Expected actual pre-rule plan for historical placement");
+    let limit=if replayed.get("file_imports").is_some(){MAX_RULE2_TOKENS}else{45_000};
+    let (groups,mut pending)=groups(rows,projection)?;
+    let mut placed=BTreeSet::new();
+    let mut scopes=Vec::<(Scope,Vec<String>)>::new();
+    let mut held=BTreeMap::new();
+    while !pending.is_empty(){
+        let index=pending.iter().position(|root|groups[root].after.is_subset(&placed)).unwrap_or(0);
+        let root=pending.remove(index);
+        placed.insert(root.clone());
+        let group=&groups[&root];
+        let tokens=group.files.iter().map(|file|file_tokens(&measured["inventory"],file)).sum::<u64>();
+        ensure!(tokens<=limit||group.files.len()<=1,"Historical file-group splits are outside the approved replay fixture scope");
+        if scopes.last().is_none_or(|(s,_)|s.tokens+tokens>limit){
+            scopes.push((Scope::default(),Vec::new()));
+        }
+        held.insert(root.clone(),scopes.len()-1);
+        let (scope,owned)=scopes.last_mut().expect("A group always has an active scope");
+        scope.tokens+=tokens;
+        scope.files.extend(group.files.iter().cloned());
+        scope.caps.extend(group.caps.iter().cloned());
+        owned.push(root);
+    }
+    Ok(json!(scopes.into_iter().enumerate().map(|(index,(scope,owned))|{
+        let after=owned.iter().flat_map(|root|groups[root].after.iter()).filter_map(|dep|held.get(dep).copied())
+            .filter(|&earlier|earlier<index).collect::<BTreeSet<_>>().into_iter()
+            .map(|n|format!("scope-{}",n+1)).collect::<Vec<_>>();
+        json!({"id":format!("scope-{}",index+1),"capabilities":scope.caps,"tokens":scope.tokens,"files":scope.files,"after":after})
+    }).collect::<Vec<_>>()))
+}

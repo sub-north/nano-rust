@@ -96,11 +96,21 @@ fn bind_saved_prefix(
 
     let mut manifest=live["manifest"].clone();
     if !manifest_carry.is_empty(){ manifest["carry"]=json!(manifest_carry); }
-    ensure!(saved["manifest"]==manifest,"Saved normalized plain manifest differs from the fresh native manifest");
+    let historic=case["with_saved_replay"]==true;
+    let prior_manifest="Saved normalized plain manifest differs from the fresh native manifest";
+    let prior_ownership="Saved capability ownership differs from the fresh native receipt";
+    let historic_diff=crate::historic_replay_tests::DIFFERENT;
+    ensure!(saved["manifest"]==manifest,"{}",if historic{historic_diff}else{prior_manifest});
     let digest=crate::snapshot::sha(&crate::knowledge_envelope::bytes(&manifest)?);
     ensure!(saved["manifest_sha256"].as_str()==Some(digest.as_str()),
         "Saved manifest SHA-256 differs from the fresh native normalized manifest");
 
+    let caps=fresh_owned(live,measured)?;
+    ensure!(saved["capabilities"]==caps,"{}",if historic{historic_diff}else{prior_ownership});
+    Ok(())
+}
+
+fn fresh_owned(live:&Value,measured:&Value)->Result<Value>{
     let mut caps=live["capabilities"].clone();
     for row in caps.as_array_mut().context("Missing fresh ownership")? {
         let tokens=row["files"].as_array().context("Missing fresh owned files")?.iter().try_fold(0u64,|total,path|{
@@ -110,8 +120,7 @@ fn bind_saved_prefix(
         })?;
         row["own_tokens"]=json!(tokens);
     }
-    ensure!(saved["capabilities"]==caps,"Saved capability ownership differs from the fresh native receipt");
-    Ok(())
+    Ok(caps)
 }
 
 pub(crate) fn projection(case:&Value,rules:&Value)->Result<Value>{
@@ -257,7 +266,8 @@ pub(crate) fn projection(case:&Value,rules:&Value)->Result<Value>{
         result["checks"]=buckets;
         result["unverified_capabilities"]=unverified;
     }
-    if case["with_static_cut"]==true {
+    let replaying=case["with_saved_replay"]==true;
+    if case["with_static_cut"]==true&&!replaying {
         let cut=crate::static_cut_tests::fresh_cut(&repo,&source)?;
         if let Some(saved)=case.get("saved_plan"){
             crate::static_cut_tests::validate_saved(&saved["scopes"],&source)?;
@@ -267,13 +277,13 @@ pub(crate) fn projection(case:&Value,rules:&Value)->Result<Value>{
     }
     if case["with_es_imports"]==true {
         let imports=crate::static_es_imports_tests::fresh_imports(&repo,&source)?;
-        if let Some(saved)=case.get("saved_plan"){
+        if let Some(saved)=case.get("saved_plan").filter(|_|!replaying){
             crate::static_cut_tests::validate_edges(&saved["file_imports"],&source)?;
             ensure!(saved["file_imports"]==imports,"Saved static import graph differs from the fresh native source");
         }
         result["file_imports"]=imports;
     }
-    if case["with_rule2_partition"]==true {
+    if case["with_rule2_partition"]==true&&!replaying {
         let partition=crate::rule2_scope_tests::projection(rows,&measured,&source,&result,&case["scope_limit"])?;
         let warnings=crate::rule2_scope_tests::warnings(&measured["warnings"],&partition)?;
         if let Some(saved)=case.get("saved_plan"){
@@ -281,6 +291,15 @@ pub(crate) fn projection(case:&Value,rules:&Value)->Result<Value>{
         }
         result["warnings"]=warnings;
         result["scope_partition"]=partition;
+    }
+    if replaying{
+        let saved=case.get("saved_plan").context("Historical replay needs fresh-bound saved input")?;
+        let mut manifest=live["manifest"].clone();
+        if !carry.is_empty(){manifest["carry"]=json!(carry);}
+        let owned=fresh_owned(&live,&measured)?;
+        let envelope=crate::historic_replay_tests::rebuild(case,saved,&live,&source,&measured,manifest,owned,&result)?;
+        result["legacy_partition"]=crate::rule2_scope_tests::historical_unsplit(rows,&measured,&envelope,&result)?;
+        result["replayed_plan"]=envelope;
     }
     Ok(result)
 }

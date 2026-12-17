@@ -76,3 +76,50 @@ fn historic_replay_refuses_changed_manifest_graph_findings_and_unknown_output()-
     ensure!(errors.is_empty(),"{}",errors.join("\n"));
     Ok(())
 }
+
+use serde_json::json;
+
+// The exact old plain plan envelope, reconstructed from the already bound
+// fresh receipt. Coordinates from saved input are never used to read or write
+// files. This path is not part of the CLI, service, installer or production run.
+pub(crate) const DIFFERENT:&str="Frozen capability plan differs from its recomputed inventory, scope or manifest";
+pub(crate) fn rebuild(
+    case:&Value,saved:&Value,live:&Value,source:&Value,measured:&Value,
+    manifest:Value,owned:Value,current:&Value,
+)->Result<Value>{
+    ensure!(saved.get("scopes").is_none(),"Historical replay is only proved without a saved scope rule");
+    if let Some(findings)=saved.get("findings"){
+        if findings.as_array().is_some_and(|rows|rows.is_empty()){anyhow::bail!("{DIFFERENT}");}
+        anyhow::bail!("Historical replay with frozen blocking findings is not implemented");
+    }
+    ensure!(measured["complete"]==true&&measured["warnings"]==json!([]),
+        "Historical replay requires the controlled complete, warning-free original inventory");
+    let selected=&current["selection"];
+    let mut step=selected.clone();
+    step.as_object_mut().context("Fresh selected step is not an object")?.shift_remove("step");
+    let minimum=serde_json::Map::from_iter(
+        ["source_lines","retained_percent","kept","source_tokens","configuration_tokens","total_tokens","source_retained_percent"]
+            .into_iter().map(|key|(key.to_owned(),selected[key].clone()))
+    );
+    let digest=crate::snapshot::sha(&crate::knowledge_envelope::bytes(&manifest)?);
+    let mut result=json!({
+        "schema_version":1,"operation":"capability_plan","status":"rewrite_planned","mode":"rewrite",
+        "name":manifest["name"],"goal":manifest["goal"],"manifest":manifest,"manifest_sha256":digest,
+        // The exact saved spelling is part of replay, after the trusted
+        // current source path identity was checked; the string is not opened.
+        "root":saved["root"],"git_head":live["git_head"],"complete":current["complete"],"warnings":measured["warnings"],
+        "inventory":source,"capabilities":owned,"baseline":current["baseline"],"protected_files":live["protected_files"],
+        "retain_percent":case["rate"],"locked":[],"excluded":case["excluded"],
+        "steps":[step],"selection":selected,"minimum":minimum,
+        "checks":current["checks"],"unverified_capabilities":current["unverified_capabilities"],
+        "limitations":crate::discovery::WORDS["plan_limits"],"source_budget":current["source_budget"],
+        "size_measurement":measured,"protected_configuration_files":current["protected_configuration_files"],"scope_policy":"explicit"
+    });
+    if let Some(imports)=saved.get("file_imports"){
+        crate::static_cut_tests::validate_edges(imports,source)?;
+        ensure!(imports==&current["file_imports"],"{DIFFERENT}");
+        result["file_imports"]=current["file_imports"].clone();
+    }
+    ensure!(result==*saved,"{DIFFERENT}");
+    Ok(result)
+}
