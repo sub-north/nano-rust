@@ -1,7 +1,7 @@
-name: Native integrated knowledge validation
+name: Native integrated guarded knowledge intake
 on:
   push:
-    branches: ['parity/native-knowledge-validation']
+    branches: ['parity/native-knowledge-guard']
   workflow_dispatch:
 permissions:
   contents: read
@@ -18,11 +18,11 @@ jobs:
           New-Item -ItemType Directory -Force test-evidence | Out-Null
           cargo test --locked --release --manifest-path rust/Cargo.toml 2>&1 | Tee-Object test-evidence/knowledge-envelope.log
           $code = $LASTEXITCODE
-          ./verification/proof.ps1 -Name 'Integrated native knowledge validation' -Log test-evidence/knowledge-envelope.log -ExitCode $code -Output test-evidence/knowledge-envelope.png
+          ./verification/proof.ps1 -Name 'Integrated guarded knowledge intake' -Log test-evidence/knowledge-envelope.log -ExitCode $code -Output test-evidence/knowledge-envelope.png
           exit $code
       - name: Retain actual test log and PNG
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: knowledge-validation-evidence
+          name: knowledge-guard-evidence
           path: test-evidence/

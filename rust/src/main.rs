@@ -1,3 +1,7 @@
+#[cfg(all(test, windows))]
+mod knowledge_handles;
+#[cfg(all(test, windows))]
+mod knowledge_handle_tests;
 #![recursion_limit = "512"]
 #![windows_subsystem = "windows"]
 mod snapshot;

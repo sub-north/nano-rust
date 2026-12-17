@@ -87,3 +87,18 @@ fn composed_directory_refuses_rehashed_disclosure_violation() {
     let problem=check_files(&files).unwrap_err();
     assert!(problem.to_string().contains("overview contains implementation-like content"),"{problem:#}");
 }
+
+#[test]
+fn rehashed_evidence_descriptions_match_actual_upstream_packages() {
+    let oracle:Value=serde_json::from_str(include_str!("../../verification/fixtures/nvidia-knowledge-evidence-privacy-oracle.json")).unwrap();
+    let mut mismatches=Vec::new();
+    for row in oracle["cases"].as_array().unwrap() {
+        let body=forged_policy(|p|p["evidence"][0]["description"]=row["description"].clone());
+        let outcome=crate::knowledge_envelope::verify(&body);
+        let expected=row["accept"].as_bool().unwrap();
+        if outcome.is_ok()!=expected || (!expected && outcome.as_ref().err().unwrap().to_string()!=row["upstream_error"].as_str().unwrap()) {
+            mismatches.push(format!("{}: {outcome:?}",row["name"]));
+        }
+    }
+    assert!(mismatches.is_empty(),"{}",mismatches.join("\n"));
+}
