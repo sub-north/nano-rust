@@ -11,10 +11,13 @@
 //!   Python MCP server's registration order (`MCP_TOOL_ORDER`).
 //! - `serve_stdio()`: serves the production registry over the process's real stdin/stdout
 //!   until EOF, reserving stdout for newline-delimited JSON-RPC responses.
-//! - Production `tools/call` dispatch: `operation_identity` returns its real structured
-//!   identity result (digest, compatibility, optional catalog). Every other known catalog tool
-//!   currently returns a normal MCP tool-error result (`isError: true`, no JSON-RPC error) with
-//!   text saying the tool is not yet wired in this native Rust MCP server, so calls fail fast
+//! - Production `tools/call` dispatch: native read-only/static handlers are wired for
+//!   `operation_identity`, `propose_test_environment`, `query_agent_knowledge`,
+//!   `capability_preview_status`, and `execution_review_status`. Arguments are checked against
+//!   the catalog schema first; an unknown parameter is refused with the original
+//!   `name: unknown parameter ... (parameters: ...)` tool error. Every other known catalog
+//!   tool returns a normal MCP tool-error result (`isError: true`, no JSON-RPC error) with text
+//!   saying the tool is not yet wired in this native Rust MCP server, so calls fail fast
 //!   instead of hanging. Unknown tool names are rejected with JSON-RPC `-32602` before dispatch.
 //! - A registry-driven `ToolRegistry` trait with an in-memory `InMemoryRegistry` and two small
 //!   placeholder example tools (`echo`, `identity`) used by the protocol tests (`example_registry`).
@@ -412,8 +415,10 @@ pub const MCP_TOOL_ORDER: [&str; 51] = [
 /// Build the production registry with all 51 catalog operations.
 ///
 /// Each `ToolSpec` carries the catalog's description, `inputSchema`, `outputSchema`, and
-/// annotations. Handlers currently implement `operation_identity`; every other known tool
-/// returns a structured MCP tool-error result (`isError: true`) saying it is not yet wired.
+/// annotations. Handlers implement the native read-only/static operations
+/// `operation_identity`, `propose_test_environment`, `query_agent_knowledge`,
+/// `capability_preview_status`, and `execution_review_status`; every other known tool returns
+/// a structured MCP tool-error result (`isError: true`) saying it is not yet wired.
 pub fn operation_registry() -> InMemoryRegistry {
     let catalog = operation_catalog();
     let mut registry = InMemoryRegistry::new();
@@ -466,15 +471,136 @@ pub fn operation_registry() -> InMemoryRegistry {
     registry
 }
 
+const STALE_SKILL: &str = "If a skill of the nanolize plugin told you to pass it, the plugin's skills are older than this runtime: install the plugin again.";
+const UNKNOWN_PARAM_LIMIT: usize = 20;
+const UNKNOWN_PARAM_NAMED: usize = 80;
+
+fn argument_required_string<'a>(
+    arguments: &'a Map<String, Value>,
+    name: &str,
+) -> Result<&'a str, ToolError> {
+    match arguments.get(name) {
+        Some(Value::String(value)) => Ok(value),
+        Some(Value::Null) | None => Err(ToolError::new(format!(
+            "ValueError: {name} is required"
+        ))),
+        Some(_) => Err(ToolError::new(format!(
+            "ValueError: {name} must be a string"
+        ))),
+    }
+}
+
 fn call_operation(
     name: &str,
     arguments: &Map<String, Value>,
 ) -> Result<ToolCallResult, ToolError> {
+    if let Some(definition) = crate::operations::find_operation(name) {
+        let mut known: Vec<&str> = definition
+            .properties
+            .iter()
+            .map(|property| property.name)
+            .collect();
+        known.sort_unstable();
+        let mut unknown: Vec<&str> = arguments
+            .keys()
+            .map(String::as_str)
+            .filter(|key| !known.contains(key))
+            .collect();
+        if !unknown.is_empty() {
+            unknown.sort_unstable();
+            let listed = unknown
+                .iter()
+                .take(UNKNOWN_PARAM_LIMIT)
+                .map(|key| key.chars().take(UNKNOWN_PARAM_NAMED).collect::<String>())
+                .collect::<Vec<_>>()
+                .join(", ");
+            let parameters = if known.is_empty() {
+                "none".to_string()
+            } else {
+                known.join(", ")
+            };
+            return Ok(ToolCallResult::error(format!(
+                "{name}: unknown parameter {listed} (parameters: {parameters}). {STALE_SKILL}"
+            )));
+        }
+    }
     match name {
         "operation_identity" => call_operation_identity(arguments),
+        "propose_test_environment" => {
+            let path = argument_required_string(arguments, "path")?;
+            match crate::operations::propose_test_environment(path) {
+                Ok(value) => Ok(ToolCallResult::structured(value)),
+                Err(message) => Err(ToolError::new(message)),
+            }
+        }
+        "query_agent_knowledge" => call_query_agent_knowledge(arguments),
+        "capability_preview_status" => {
+            let preview_id = argument_required_string(arguments, "preview_id")?;
+            match crate::operations::capability_preview_status(preview_id) {
+                Ok(value) => Ok(ToolCallResult::structured(value)),
+                Err(message) => Err(ToolError::new(message)),
+            }
+        }
+        "execution_review_status" => {
+            let state_root = argument_required_string(arguments, "state_root")?;
+            let review_id = argument_required_string(arguments, "review_id")?;
+            match crate::operations::execution_review_status(state_root, review_id) {
+                Ok(value) => Ok(ToolCallResult::structured(value)),
+                Err(message) => Err(ToolError::new(message)),
+            }
+        }
         _ => Ok(ToolCallResult::error(format!(
             "tool `{name}` is listed in the native operation catalog but is not yet wired in this native Rust MCP server; no action was performed"
         ))),
+    }
+}
+
+fn call_query_agent_knowledge(
+    arguments: &Map<String, Value>,
+) -> Result<ToolCallResult, ToolError> {
+    let package = match arguments.get("package") {
+        Some(Value::String(_)) | Some(Value::Object(_)) => &arguments["package"],
+        _ => {
+            return Err(ToolError::new(
+                "ValueError: Knowledge query requires a package object or package directory",
+            ));
+        }
+    };
+    let capability_id = match arguments.get("capability_id") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(value)) => Some(value.as_str()),
+        Some(_) => {
+            return Err(ToolError::new("ValueError: Unknown selected capability"));
+        }
+    };
+    let query = match arguments.get("query") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(value)) => Some(value.as_str()),
+        Some(_) => {
+            return Err(ToolError::new(
+                "ValueError: Knowledge query must be bounded text",
+            ));
+        }
+    };
+    let limit = match arguments.get("limit") {
+        None | Some(Value::Null) => 20,
+        Some(Value::Number(number)) => match number.as_i64() {
+            Some(value) => value,
+            None => {
+                return Err(ToolError::new(
+                    "ValueError: Knowledge query limit must be between 1 and 100",
+                ));
+            }
+        },
+        Some(_) => {
+            return Err(ToolError::new(
+                "ValueError: Knowledge query limit must be between 1 and 100",
+            ));
+        }
+    };
+    match crate::operations::query_agent_knowledge(package, capability_id, query, limit) {
+        Ok(value) => Ok(ToolCallResult::structured(value)),
+        Err(message) => Err(ToolError::new(message)),
     }
 }
 
@@ -1329,5 +1455,708 @@ mod tests {
         assert_eq!(responses[5]["id"], 6);
         assert_eq!(aligned["isError"], false);
         assert_eq!(aligned["structuredContent"]["compatibility"], "aligned");
+    }
+
+    static MCP_TEMP_COUNTER: std::sync::atomic::AtomicU64 =
+        std::sync::atomic::AtomicU64::new(0);
+    static MCP_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn mcp_temp_dir(label: &str) -> std::path::PathBuf {
+        let sequence = MCP_TEMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let directory = std::env::temp_dir().join(format!(
+            "subnano-mcp-{label}-{}-{sequence}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&directory).expect("create temp test directory");
+        directory
+    }
+
+    fn call_catalog_tool(name: &str, arguments: Value) -> Value {
+        let message = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": name, "arguments": arguments}
+        });
+        let responses = run_session_with(
+            &format!("{message}\n"),
+            operation_registry(),
+            ServerInfo::default(),
+        );
+        assert_eq!(responses.len(), 1);
+        responses.into_iter().next().expect("tool response")
+    }
+
+    fn assert_structured_success(response: &Value) -> &Value {
+        assert!(response.get("error").is_none(), "unexpected JSON-RPC error: {response}");
+        let result = &response["result"];
+        assert_eq!(result["isError"], false, "tool failed: {result}");
+        assert_eq!(result["content"][0]["type"], "text");
+        let text = result["content"][0]["text"].as_str().expect("text content");
+        let parsed: Value = serde_json::from_str(text).expect("content text is JSON");
+        assert_eq!(&parsed, &result["structuredContent"]);
+        &result["structuredContent"]
+    }
+
+    fn valid_knowledge_package() -> Value {
+        let limitations = json!([
+            "This package contains selected semantic requirements, not original implementation, tests or history.",
+            "Static relationships between capabilities cannot establish complete behavior or semantic equivalence.",
+            "Unknown requirements remain explicit; a smaller source target never authorizes dropping selected behavior.",
+            "Content filters reject obvious implementation text, but do not prove source isolation or prevent prose from reproducing an implementation.",
+            "Use a fresh implementer context and a separately restricted workspace; the original's frozen tests belong to the verifier, and its source is read only from the files a job lends for a call.",
+            "Package digests detect changes relative to a trusted receipt; they are not signatures or evidence of correctness."
+        ]);
+        let evidence_id = "e-0123456789abcdef01234567";
+        let unknown_dimension = json!({
+            "status": "unknown",
+            "contract_ids": [],
+            "evidence_ids": [],
+            "verified": false,
+            "complete_specification_established": false
+        });
+        let input_dimension = json!({
+            "status": "evidence_available",
+            "contract_ids": ["c1"],
+            "evidence_ids": [evidence_id],
+            "verified": false,
+            "complete_specification_established": false
+        });
+        let requirement_evidence = json!({
+            "core": {
+                "typed_interfaces": unknown_dimension,
+                "input_validation": input_dimension,
+                "automatic_behavior": unknown_dimension,
+                "diagnostics": unknown_dimension,
+                "performance": unknown_dimension,
+                "legacy_compatibility": unknown_dimension
+            }
+        });
+        let mut unsigned = json!({
+            "schema_version": 1,
+            "operation": "agent_knowledge_package",
+            "overview": "A concise overview.",
+            "behavior_verified": false,
+            "bindings": {
+                "manifest_sha256": "a".repeat(64),
+                "capabilities_sha256": "b".repeat(64),
+                "source_binding": {}
+            },
+            "scope": {
+                "kept": ["core"],
+                "removed_count": 0,
+                "mode": "rewrite",
+                "scope_policy": "explicit"
+            },
+            "source_budget": {
+                "metric": "tokens",
+                "baseline_tokens": 1000,
+                "target_tokens": 500,
+                "target_percent": 50,
+                "tokenizer": {"library": "tiktoken", "version": "0.12.0", "encoding": "cl100k_base"},
+                "estimate_only": true,
+                "policy": "advisory"
+            },
+            "capabilities": [{
+                "id": "core",
+                "label": "Core",
+                "description": "Core behavior",
+                "parent": null,
+                "depends_on": []
+            }],
+            "contracts": [
+                {
+                    "id": "global",
+                    "capabilities": [],
+                    "kind": "behavior",
+                    "statement": "Keep global behavior",
+                    "status": "reviewed",
+                    "evidence_ids": [evidence_id],
+                    "details": {}
+                },
+                {
+                    "id": "c1",
+                    "capabilities": ["core"],
+                    "kind": "behavior",
+                    "statement": "Core returns sorted values",
+                    "status": "reviewed",
+                    "evidence_ids": [evidence_id],
+                    "details": {"outputs": ["Sorted list"], "preconditions": ["Sorted input"]}
+                },
+                {
+                    "id": "c2",
+                    "capabilities": ["core"],
+                    "kind": "unknown",
+                    "statement": "Unknown edge behavior",
+                    "status": "unknown",
+                    "evidence_ids": [],
+                    "details": {}
+                }
+            ],
+            "relations": [],
+            "evidence": [{
+                "id": evidence_id,
+                "kind": "review",
+                "description": "Host-authored capability summary."
+            }],
+            "blocking_issues": [],
+            "limitations": limitations,
+            "rewrite_policy": {"objective": "Keep behavior", "requirements": []},
+            "requirement_evidence": requirement_evidence
+        });
+        let digest = crate::operations::sha256_hex(
+            crate::operations::canonical_json(&unsigned).as_bytes(),
+        );
+        unsigned["package_sha256"] = json!(digest);
+        unsigned
+    }
+
+    #[test]
+    fn tools_call_propose_test_environment_returns_static_proposal() {
+        let directory = mcp_temp_dir("proposal");
+        std::fs::write(
+            directory.join("pyproject.toml"),
+            r#"[project]
+name = "demo"
+requires-python = ">=3.10"
+dependencies = ["requests>=2", "./local-path", "demo"]
+
+[project.optional-dependencies]
+test = ["pytest>=7", "pytest-xdist"]
+docs = ["sphinx"]
+
+[tool.poetry]
+"#,
+        )
+        .expect("write pyproject");
+        std::fs::write(
+            directory.join("tox.ini"),
+            "[testenv]\ndeps =\n    pytest-cov\n    py310: numpy\ncommands =\n    pytest -q\n",
+        )
+        .expect("write tox.ini");
+        std::fs::write(directory.join("requirements-test.txt"), "coverage>=7\n")
+            .expect("write requirements");
+        std::fs::write(directory.join("setup.py"), "raise SystemExit('never run')\n")
+            .expect("write setup.py");
+        std::fs::create_dir_all(directory.join("demo")).expect("create package");
+        std::fs::write(directory.join("demo/__init__.py"), "").expect("write package init");
+        let path = directory.to_string_lossy().into_owned();
+        let response = call_catalog_tool(
+            "propose_test_environment",
+            json!({"path": path}),
+        );
+        let structured = assert_structured_success(&response);
+        assert_eq!(structured["schema_version"], 1);
+        assert_eq!(structured["operation"], "test_environment_proposal");
+        assert!(structured["created_at"]
+            .as_str()
+            .expect("created_at")
+            .ends_with("+00:00"));
+        assert_eq!(structured["project"]["name"], "demo");
+        assert_eq!(structured["project"]["requires_python"], ">=3.10");
+        assert_eq!(structured["project"]["import_names"], json!(["demo"]));
+        assert_eq!(
+            structured["runtime_dependencies"],
+            json!(["requests>=2", "./local-path", "demo"])
+        );
+        let test_deps: Vec<&str> = structured["test_dependencies"]
+            .as_array()
+            .expect("test deps")
+            .iter()
+            .filter_map(|row| row["requirement"].as_str())
+            .collect();
+        assert_eq!(test_deps, vec!["pytest>=7", "pytest-xdist", "pytest-cov", "coverage>=7"]);
+        assert_eq!(
+            structured["conditional_dependencies"][0]["requirement"],
+            "numpy"
+        );
+        assert_eq!(
+            structured["conditional_dependencies"][0]["condition"],
+            "py310"
+        );
+        assert_eq!(structured["other_groups"]["extra:docs"], json!(["sphinx"]));
+        assert_eq!(
+            structured["test_commands"][0]["command"],
+            "pytest -q"
+        );
+        assert_eq!(
+            structured["suggested_requirements"],
+            json!(["requests>=2", "pytest>=7", "pytest-xdist", "pytest-cov", "coverage>=7"])
+        );
+        let excluded: Vec<(&str, &str)> = structured["excluded_requirements"]
+            .as_array()
+            .expect("excluded")
+            .iter()
+            .map(|row| {
+                (
+                    row["requirement"].as_str().expect("requirement"),
+                    row["reason"].as_str().expect("reason"),
+                )
+            })
+            .collect();
+        assert_eq!(
+            excluded,
+            vec![("./local-path", "local_path"), ("demo", "target_project_itself")]
+        );
+        assert!(structured["notes"]
+            .as_array()
+            .expect("notes")
+            .iter()
+            .any(|note| note.as_str().is_some_and(|text| text.contains("Poetry"))));
+        assert!(structured["notes"]
+            .as_array()
+            .expect("notes")
+            .iter()
+            .any(|note| note.as_str().is_some_and(|text| text.contains("setup.py was not executed"))));
+        assert!(structured["next_step"]
+            .as_str()
+            .expect("next_step")
+            .contains("Review suggested_requirements"));
+
+        // Errors and unknown parameters are tool errors, never fake successes.
+        let missing = call_catalog_tool("propose_test_environment", json!({}));
+        assert_eq!(missing["result"]["isError"], true);
+        assert!(missing["result"]["content"][0]["text"]
+            .as_str()
+            .expect("error text")
+            .contains("path is required"));
+        let unknown = call_catalog_tool(
+            "propose_test_environment",
+            json!({"path": path, "bogus": true}),
+        );
+        assert_eq!(unknown["result"]["isError"], true);
+        let unknown_text = unknown["result"]["content"][0]["text"]
+            .as_str()
+            .expect("error text");
+        assert!(unknown_text.contains("propose_test_environment: unknown parameter bogus"));
+        assert!(unknown_text.contains("(parameters: path)"));
+        assert!(unknown_text.contains(STALE_SKILL));
+
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn tools_call_query_agent_knowledge_queries_object_and_directory() {
+        let package = valid_knowledge_package();
+        let response = call_catalog_tool(
+            "query_agent_knowledge",
+            json!({"package": package, "query": "sorted", "limit": 20}),
+        );
+        let structured = assert_structured_success(&response);
+        assert_eq!(structured["schema_version"], 1);
+        assert_eq!(structured["operation"], "knowledge_query");
+        assert_eq!(structured["package_sha256"], package["package_sha256"]);
+        assert_eq!(structured["global_contracts"].as_array().map(Vec::len), Some(1));
+        assert_eq!(structured["global_contracts"][0]["id"], "global");
+        assert_eq!(structured["matches"].as_array().map(Vec::len), Some(1));
+        assert_eq!(structured["matches"][0]["id"], "c1");
+        assert_eq!(structured["matched_contracts"], 1);
+        assert_eq!(structured["returned_contracts"], 1);
+        assert_eq!(structured["omitted_contracts"], 0);
+        assert_eq!(structured["evidence"].as_array().map(Vec::len), Some(1));
+        assert_eq!(
+            structured["evidence"][0]["id"],
+            "e-0123456789abcdef01234567"
+        );
+        assert_eq!(structured["scope_blocked"], false);
+        assert_eq!(structured["truncated"], false);
+        assert_eq!(
+            structured["requirement_evidence"]["core"]["input_validation"]["contract_count"],
+            1
+        );
+        assert_eq!(
+            structured["requirement_evidence"]["core"]["input_validation"]["evidence_count"],
+            1
+        );
+        assert_eq!(
+            structured["full_package_files"],
+            json!([
+                "index.json",
+                "overview.md",
+                "capabilities.json",
+                "contracts.jsonl",
+                "relations.jsonl",
+                "evidence.jsonl"
+            ])
+        );
+
+        // Focused capability query keeps global contracts and the capability unknowns visible.
+        let focused = call_catalog_tool(
+            "query_agent_knowledge",
+            json!({
+                "package": package,
+                "capability_id": "core",
+                "query": "returns sorted",
+                "limit": 1
+            }),
+        );
+        let focused_value = assert_structured_success(&focused);
+        assert_eq!(focused_value["matches"].as_array().map(Vec::len), Some(1));
+        assert_eq!(focused_value["matches"][0]["id"], "c1");
+        assert_eq!(focused_value["global_contracts"].as_array().map(Vec::len), Some(1));
+
+        // Errors: unknown capability, invalid limit, tampered digest, unknown parameter.
+        let unknown_capability = call_catalog_tool(
+            "query_agent_knowledge",
+            json!({"package": package, "capability_id": "missing"}),
+        );
+        assert_eq!(unknown_capability["result"]["isError"], true);
+        assert!(unknown_capability["result"]["content"][0]["text"]
+            .as_str()
+            .expect("error")
+            .contains("Unknown selected capability"));
+        let bad_limit = call_catalog_tool(
+            "query_agent_knowledge",
+            json!({"package": package, "limit": 0}),
+        );
+        assert_eq!(bad_limit["result"]["isError"], true);
+        assert!(bad_limit["result"]["content"][0]["text"]
+            .as_str()
+            .expect("error")
+            .contains("Knowledge query limit must be between 1 and 100"));
+        let bad_type = call_catalog_tool(
+            "query_agent_knowledge",
+            json!({"package": package, "capability_id": 7}),
+        );
+        assert_eq!(bad_type["result"]["isError"], true);
+        assert!(bad_type["result"]["content"][0]["text"]
+            .as_str()
+            .expect("error")
+            .contains("Unknown selected capability"));
+        let mut tampered = package.clone();
+        tampered["overview"] = json!("Changed overview.");
+        let tampered_response = call_catalog_tool(
+            "query_agent_knowledge",
+            json!({"package": tampered}),
+        );
+        assert_eq!(tampered_response["result"]["isError"], true);
+        assert!(tampered_response["result"]["content"][0]["text"]
+            .as_str()
+            .expect("error")
+            .contains("Agent knowledge package digest mismatch"));
+        let unknown_param = call_catalog_tool(
+            "query_agent_knowledge",
+            json!({"package": package, "extra": 1}),
+        );
+        assert_eq!(unknown_param["result"]["isError"], true);
+        let unknown_text = unknown_param["result"]["content"][0]["text"]
+            .as_str()
+            .expect("error");
+        assert!(unknown_text.contains("unknown parameter extra"));
+        assert!(unknown_text.contains("(parameters: capability_id, limit, package, query)"));
+
+        // Fixed-file package directory read with digest/count validation.
+        let directory = mcp_temp_dir("knowledge-package");
+        let overview = b"overview\n";
+        let capabilities =
+            serde_json::to_vec(&package["capabilities"]).expect("capabilities json");
+        let jsonl = |field: &str| -> Vec<u8> {
+            let mut text = String::new();
+            for item in package[field].as_array().expect("rows") {
+                text.push_str(&serde_json::to_string(item).expect("row json"));
+                text.push('\n');
+            }
+            text.into_bytes()
+        };
+        let payloads: [(&str, Vec<u8>); 5] = [
+            ("overview.md", overview.to_vec()),
+            ("capabilities.json", capabilities),
+            ("contracts.jsonl", jsonl("contracts")),
+            ("relations.jsonl", jsonl("relations")),
+            ("evidence.jsonl", jsonl("evidence")),
+        ];
+        let mut files_map = Map::new();
+        for (name, body) in &payloads {
+            std::fs::write(directory.join(name), body).expect("write package file");
+            files_map.insert(
+                name.to_string(),
+                json!({
+                    "sha256": crate::operations::sha256_hex(body),
+                    "bytes": body.len()
+                }),
+            );
+        }
+        let mut metadata = package.as_object().cloned().expect("package object");
+        for field in ["capabilities", "contracts", "relations", "evidence"] {
+            metadata.remove(field);
+        }
+        let index = json!({
+            "schema_version": 1,
+            "operation": "agent_knowledge_index",
+            "package": Value::Object(metadata),
+            "files": Value::Object(files_map),
+            "counts": {
+                "capabilities": package["capabilities"].as_array().map(Vec::len).unwrap_or(0),
+                "contracts": package["contracts"].as_array().map(Vec::len).unwrap_or(0),
+                "relations": package["relations"].as_array().map(Vec::len).unwrap_or(0),
+                "evidence": package["evidence"].as_array().map(Vec::len).unwrap_or(0)
+            }
+        });
+        std::fs::write(
+            directory.join("index.json"),
+            serde_json::to_vec(&index).expect("index json"),
+        )
+        .expect("write index");
+        let directory_path = directory.to_string_lossy().into_owned();
+        let from_directory = call_catalog_tool(
+            "query_agent_knowledge",
+            json!({"package": directory_path, "query": "sorted"}),
+        );
+        let directory_value = assert_structured_success(&from_directory);
+        assert_eq!(directory_value["matches"][0]["id"], "c1");
+        assert_eq!(directory_value["global_contracts"][0]["id"], "global");
+
+        // Tampered directory file is refused with a digest error.
+        std::fs::write(directory.join("contracts.jsonl"), b"{}\n").expect("tamper contracts");
+        let tampered_directory = call_catalog_tool(
+            "query_agent_knowledge",
+            json!({"package": directory_path}),
+        );
+        assert_eq!(tampered_directory["result"]["isError"], true);
+        assert!(tampered_directory["result"]["content"][0]["text"]
+            .as_str()
+            .expect("error")
+            .contains("Knowledge file digest mismatch"));
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn tools_call_capability_preview_status_reads_receipt_without_token() {
+        let _guard = MCP_ENV_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let base = mcp_temp_dir("preview-state");
+        let old_xdg = std::env::var_os("XDG_STATE_HOME");
+        unsafe {
+            std::env::set_var("XDG_STATE_HOME", &base);
+        }
+        let previews = base.join("nanolize").join("previews");
+        let expired_id = "0123456789abcdef0123456789abcdef";
+        let expired_dir = previews.join(expired_id);
+        std::fs::create_dir_all(&expired_dir).expect("create preview dir");
+        std::fs::write(
+            expired_dir.join("state.json"),
+            serde_json::to_vec(&json!({
+                "preview_id": expired_id,
+                "status": "expired",
+                "provider": "cloudflare_quick_tunnel",
+                "public_url": "https://example.trycloudflare.com",
+                "started_at": "2026-01-01T00:00:00+00:00",
+                "expires_at": "2026-01-01T01:00:00+00:00",
+                "ttl_seconds": 3600,
+                "control_token": "must-not-leak-token"
+            }))
+            .expect("state json"),
+        )
+        .expect("write state");
+        std::fs::write(
+            expired_dir.join("config.json"),
+            serde_json::to_vec(&json!({"control_token": "must-not-leak-token"}))
+                .expect("config json"),
+        )
+        .expect("write config");
+
+        let response = call_catalog_tool(
+            "capability_preview_status",
+            json!({"preview_id": expired_id}),
+        );
+        let structured = assert_structured_success(&response);
+        assert_eq!(structured["preview_id"], expired_id);
+        assert_eq!(structured["status"], "expired");
+        assert_eq!(structured["provider"], "cloudflare_quick_tunnel");
+        assert_eq!(
+            structured["public_url"],
+            "https://example.trycloudflare.com"
+        );
+        assert_eq!(structured["ttl_seconds"], 3600);
+        assert!(structured.get("control_token").is_none());
+        assert!(!response.to_string().contains("must-not-leak-token"));
+
+        // A live-looking preview whose worker does not answer becomes unavailable, with no token.
+        let unavailable_id = "fedcba9876543210fedcba9876543210";
+        let unavailable_dir = previews.join(unavailable_id);
+        std::fs::create_dir_all(&unavailable_dir).expect("create unavailable preview dir");
+        std::fs::write(
+            unavailable_dir.join("state.json"),
+            serde_json::to_vec(&json!({
+                "preview_id": unavailable_id,
+                "status": "ready",
+                "provider": "cloudflare_quick_tunnel",
+                "control_port": 1
+            }))
+            .expect("state json"),
+        )
+        .expect("write state");
+        std::fs::write(
+            unavailable_dir.join("config.json"),
+            serde_json::to_vec(&json!({"control_token": "second-secret-token"}))
+                .expect("config json"),
+        )
+        .expect("write config");
+        let unavailable = call_catalog_tool(
+            "capability_preview_status",
+            json!({"preview_id": unavailable_id}),
+        );
+        let unavailable_value = assert_structured_success(&unavailable);
+        assert_eq!(unavailable_value["status"], "unavailable");
+        assert!(!unavailable.to_string().contains("second-secret-token"));
+
+        let invalid = call_catalog_tool(
+            "capability_preview_status",
+            json!({"preview_id": "not-an-id"}),
+        );
+        assert_eq!(invalid["result"]["isError"], true);
+        assert!(invalid["result"]["content"][0]["text"]
+            .as_str()
+            .expect("error")
+            .contains("preview_id must be a 32-character preview identifier"));
+        let missing = call_catalog_tool(
+            "capability_preview_status",
+            json!({"preview_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}),
+        );
+        assert_eq!(missing["result"]["isError"], true);
+        assert!(missing["result"]["content"][0]["text"]
+            .as_str()
+            .expect("error")
+            .contains("state.json"));
+
+        unsafe {
+            match old_xdg {
+                Some(value) => std::env::set_var("XDG_STATE_HOME", value),
+                None => std::env::remove_var("XDG_STATE_HOME"),
+            }
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn tools_call_execution_review_status_reads_control_and_filters_receipt() {
+        let state_root = mcp_temp_dir("review-state");
+        let review_id = "abcdefabcdefabcdefabcdefabcdefab";
+        let directory = state_root.join("reviews").join(review_id);
+        std::fs::create_dir_all(&directory).expect("create review dir");
+        let write_receipt = |url: &str| {
+            std::fs::write(
+                directory.join("receipt.json"),
+                serde_json::to_vec(&json!({
+                    "review_id": review_id,
+                    "status": "running",
+                    "url": url,
+                    "local_url": url,
+                    "state_root": state_root.to_string_lossy(),
+                    "public": false,
+                    "api_only": false,
+                    "control_token": "must-not-leak-review-token",
+                    "secret_extra": "filtered-field"
+                }))
+                .expect("receipt json"),
+            )
+            .expect("write receipt");
+        };
+        write_receipt("http://127.0.0.1:1");
+        std::fs::write(
+            directory.join("control.json"),
+            serde_json::to_vec(&json!({
+                "token": "review-secret-token",
+                "page_key": "page-key"
+            }))
+            .expect("control json"),
+        )
+        .expect("write control");
+        let root_text = state_root.to_string_lossy().into_owned();
+        let unavailable = call_catalog_tool(
+            "execution_review_status",
+            json!({"state_root": root_text, "review_id": review_id}),
+        );
+        let unavailable_value = assert_structured_success(&unavailable);
+        assert_eq!(unavailable_value["review_id"], review_id);
+        assert_eq!(unavailable_value["status"], "unavailable");
+        assert_eq!(unavailable_value["url"], "http://127.0.0.1:1/?key=page-key");
+        assert!(unavailable_value.get("secret_extra").is_none());
+        assert!(unavailable_value.get("control_token").is_none());
+        assert!(!unavailable.to_string().contains("review-secret-token"));
+        assert!(!unavailable.to_string().contains("filtered-field"));
+
+        // A live loopback control channel answers with the service status.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind fake review");
+        let port = listener.local_addr().expect("listener addr").port();
+        let handle = std::thread::spawn(move || {
+            use std::io::{Read as _, Write as _};
+            let (mut stream, _) = listener.accept().expect("accept control request");
+            let mut buffer = [0u8; 4096];
+            let count = stream.read(&mut buffer).expect("read request");
+            let request = String::from_utf8_lossy(&buffer[..count]).into_owned();
+            assert!(request.starts_with("GET /_control/status HTTP/1.0"), "{request}");
+            assert!(
+                request
+                    .to_ascii_lowercase()
+                    .contains("authorization: bearer review-secret-token"),
+                "{request}"
+            );
+            let body = r#"{"status":"ready"}"#;
+            let response = format!(
+                "HTTP/1.0 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            stream
+                .write_all(response.as_bytes())
+                .expect("write control response");
+        });
+        let url = format!("http://127.0.0.1:{port}");
+        write_receipt(&url);
+        let live = call_catalog_tool(
+            "execution_review_status",
+            json!({"state_root": root_text, "review_id": review_id}),
+        );
+        handle.join().expect("fake control server");
+        let live_value = assert_structured_success(&live);
+        assert_eq!(live_value["status"], "ready");
+        assert_eq!(live_value["url"], format!("{url}/?key=page-key"));
+        assert!(!live.to_string().contains("review-secret-token"));
+
+        let invalid = call_catalog_tool(
+            "execution_review_status",
+            json!({"state_root": root_text, "review_id": "bad"}),
+        );
+        assert_eq!(invalid["result"]["isError"], true);
+        assert!(invalid["result"]["content"][0]["text"]
+            .as_str()
+            .expect("error")
+            .contains("review_id must be a 32-character review identifier"));
+        let missing = call_catalog_tool(
+            "execution_review_status",
+            json!({"state_root": root_text, "review_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}),
+        );
+        assert_eq!(missing["result"]["isError"], true);
+        assert!(missing["result"]["content"][0]["text"]
+            .as_str()
+            .expect("error")
+            .contains("receipt.json"));
+        let _ = std::fs::remove_dir_all(&state_root);
+    }
+
+    #[test]
+    fn tools_call_rejects_unknown_parameters_for_every_catalog_tool() {
+        let response = call_catalog_tool("operation_identity", json!({"bogus": 1}));
+        assert!(response.get("error").is_none());
+        assert_eq!(response["result"]["isError"], true);
+        let text = response["result"]["content"][0]["text"]
+            .as_str()
+            .expect("error text");
+        assert_eq!(
+            text,
+            format!(
+                "operation_identity: unknown parameter bogus (parameters: expected_digest, include_catalog). {STALE_SKILL}"
+            )
+        );
+        assert!(response["result"].get("structuredContent").is_none());
+
+        let unwired = call_catalog_tool("task_doctor", json!({"path": "."}));
+        assert!(unwired.get("error").is_none());
+        assert_eq!(unwired["result"]["isError"], true);
+        let unwired_text = unwired["result"]["content"][0]["text"]
+            .as_str()
+            .expect("error text");
+        assert!(unwired_text.contains("task_doctor"));
+        assert!(unwired_text.contains("not yet wired"));
+        assert!(unwired["result"].get("structuredContent").is_none());
     }
 }

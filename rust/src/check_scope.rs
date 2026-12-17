@@ -1,5 +1,7 @@
-// Native port of nanolize.check_scope.inspect_check_scope for Python tests.
+// Native port of nanolize.check_scope.inspect_check_scope for Python, ES-module and designed
+// compiled test sources.
 use crate::syntax;
+use regex::Regex;
 use rustpython_ast::{self as ast, Alias, Constant, Expr, Ranged, Stmt};
 use rustpython_parser::Parse;
 use serde_json::{Map, Value, json};
@@ -7,6 +9,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::os::windows::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
+use std::sync::OnceLock;
+use tree_sitter::{Node, Parser};
 
 const LIMITATIONS: [&str; 3] = [
     "Static imports are review evidence, not proof of executed coverage; dynamic imports and transitive helpers may be missing.",
@@ -85,6 +89,1565 @@ fn is_node_test_name(path: &str) -> bool {
     name.contains(".test.") || name.contains(".spec.")
 }
 
+// --- designed compiled test files (nanolize.languages.designed for compiled generators) ---------
+
+fn is_designed_stem(stem: &str) -> bool {
+    !stem.is_empty()
+        && stem
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+/// `(language, kind)` for a designed file of a compiled language by its file name
+/// (`test_<name>.cpp`, `<name>_test.go`, scenarios and benchmarks), or None.
+fn designed(path: &str) -> Option<(&'static str, &'static str)> {
+    let name = base_name(path);
+    if let Some(body) = name.strip_suffix(".cpp") {
+        for (prefix, kind) in [
+            ("bench_", "benchmark"),
+            ("scenario_", "scenario"),
+            ("test_", "test"),
+        ] {
+            if let Some(stem) = body.strip_prefix(prefix)
+                && is_designed_stem(stem)
+            {
+                return Some(("cpp", kind));
+            }
+        }
+    }
+    if let Some(body) = name.strip_suffix(".rs") {
+        for (prefix, kind) in [
+            ("bench_", "benchmark"),
+            ("scenario_", "scenario"),
+            ("test_", "test"),
+        ] {
+            if let Some(stem) = body.strip_prefix(prefix)
+                && is_designed_stem(stem)
+            {
+                return Some(("rust", kind));
+            }
+        }
+    }
+    if let Some(body) = name.strip_suffix(".go") {
+        for (prefix, kind) in [("bench_", "benchmark"), ("scenario_", "scenario")] {
+            if let Some(stem) = body.strip_prefix(prefix)
+                && is_designed_stem(stem)
+            {
+                return Some(("go", kind));
+            }
+        }
+        if let Some(stem) = name.strip_suffix("_test.go")
+            && is_designed_stem(stem)
+        {
+            return Some(("go", "test"));
+        }
+    }
+    None
+}
+
+// --- compiled designed files: case names read from text without compiling ----------------------
+
+fn cpp_code(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let size = bytes.len();
+    let mut out = bytes.to_vec();
+    let mut index = 0;
+    let blank = |out: &mut Vec<u8>, start: usize, end: usize| {
+        let len = out.len();
+        for byte in out.iter_mut().take(end.min(len)).skip(start.min(len)) {
+            if *byte != b'\n' {
+                *byte = b' ';
+            }
+        }
+    };
+    while index < size {
+        if bytes[index] == b'/' && index + 1 < size && bytes[index + 1] == b'/' {
+            let start = index;
+            index += 2;
+            while index < size && bytes[index] != b'\n' {
+                index += 1;
+            }
+            blank(&mut out, start, index);
+        } else if bytes[index] == b'/' && index + 1 < size && bytes[index + 1] == b'*' {
+            let start = index;
+            index += 2;
+            let mut end = None;
+            while index + 1 < size {
+                if bytes[index] == b'*' && bytes[index + 1] == b'/' {
+                    index += 2;
+                    end = Some(index);
+                    break;
+                }
+                index += 1;
+            }
+            let end = end.unwrap_or(size);
+            index = end;
+            blank(&mut out, start, end);
+        } else if bytes[index] == b'"' || bytes[index] == b'\'' {
+            let quote = bytes[index];
+            let content_start = index + 1;
+            index += 1;
+            while index < size && bytes[index] != quote && bytes[index] != b'\n' {
+                if bytes[index] == b'\\' && index + 1 < size {
+                    index += 2;
+                } else {
+                    index += 1;
+                }
+            }
+            let end = index;
+            blank(&mut out, content_start, end);
+            if index < size && bytes[index] == quote {
+                index += 1;
+            }
+        } else {
+            index += 1;
+        }
+    }
+    String::from_utf8(out).unwrap_or_else(|_| text.to_owned())
+}
+
+fn cpp_live(code: &str) -> String {
+    let mut dead: Vec<bool> = Vec::new();
+    let mut out: Vec<String> = Vec::new();
+    for line in code.split('\n') {
+        let trimmed = line.trim_start_matches([' ', '\t']);
+        let mut handled = false;
+        if let Some(after_hash) = trimmed.strip_prefix('#') {
+            let after_hash = after_hash.trim_start_matches([' ', '\t']);
+            let word_len = after_hash
+                .bytes()
+                .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
+                .count();
+            let word = &after_hash[..word_len];
+            let rest = after_hash[word_len..].trim();
+            match word {
+                "if" | "ifdef" | "ifndef" => {
+                    dead.push(word == "if" && rest == "0");
+                    handled = true;
+                }
+                "elif" | "else" => {
+                    if let Some(last) = dead.last_mut() {
+                        if *last {
+                            *last = false;
+                        }
+                    }
+                    handled = true;
+                }
+                "endif" => {
+                    dead.pop();
+                    handled = true;
+                }
+                _ => {}
+            }
+        }
+        if handled {
+            out.push(line.to_owned());
+        } else if dead.iter().any(|&value| value) {
+            out.push(String::new());
+        } else {
+            out.push(line.to_owned());
+        }
+    }
+    out.join("\n")
+}
+
+fn cpp_cases(kind: &str, text: &str) -> Vec<String> {
+    let (macro_name, prefix) = match kind {
+        "test" => ("TEST", "test_"),
+        "scenario" => ("SCENARIO", "scenario_"),
+        "benchmark" => ("BENCH", "bench_"),
+        _ => return vec![],
+    };
+    let code = cpp_live(&cpp_code(text));
+    static REGISTRATION: OnceLock<Regex> = OnceLock::new();
+    let regex = REGISTRATION.get_or_init(|| {
+        Regex::new(r"(?m)(?:^|[;}])[ \t]*NANOLIZE_(TEST|SCENARIO|BENCH|SETUP)[ \t]*\([ \t]*([A-Za-z_][A-Za-z0-9_]*)[ \t]*\)")
+            .expect("cpp registration regex")
+    });
+    let mut cases = Vec::new();
+    for captures in regex.captures_iter(&code) {
+        if captures.get(1).map(|m| m.as_str()) == Some(macro_name)
+            && let Some(name) = captures.get(2)
+        {
+            cases.push(format!("{prefix}{}", name.as_str()));
+        }
+    }
+    cases
+}
+
+fn go_view(text: &str) -> (String, HashMap<usize, Option<String>>) {
+    let bytes = text.as_bytes();
+    let size = bytes.len();
+    let mut out = bytes.to_vec();
+    let mut strings: HashMap<usize, Option<String>> = HashMap::new();
+    let mut index = 0;
+    let blank = |out: &mut Vec<u8>, start: usize, end: usize| {
+        let len = out.len();
+        for byte in out.iter_mut().take(end.min(len)).skip(start.min(len)) {
+            if *byte != b'\n' {
+                *byte = b' ';
+            }
+        }
+    };
+    while index < size {
+        if bytes[index] == b'/' && index + 1 < size && bytes[index + 1] == b'/' {
+            let start = index;
+            index += 2;
+            while index < size && bytes[index] != b'\n' {
+                index += 1;
+            }
+            blank(&mut out, start, index);
+        } else if bytes[index] == b'/' && index + 1 < size && bytes[index + 1] == b'*' {
+            let start = index;
+            let close = text[index + 2..].find("*/").map(|offset| index + 2 + offset + 2);
+            let end = close.unwrap_or(size);
+            blank(&mut out, start, end);
+            index = end;
+        } else if bytes[index] == b'`' {
+            let close = text[index + 1..].find('`').map(|offset| index + 1 + offset);
+            let end = close.map(|position| position + 1).unwrap_or(size);
+            let value = if end > index + 1 {
+                Some(text[index + 1..end - 1].to_owned())
+            } else {
+                Some(String::new())
+            };
+            strings.insert(index, value);
+            blank(&mut out, index + 1, end.saturating_sub(1).max(index + 1));
+            index = end;
+        } else if bytes[index] == b'"' || bytes[index] == b'\'' {
+            let quote = bytes[index];
+            let mut end = index + 1;
+            let mut escaped = false;
+            while end < size && bytes[end] != quote && bytes[end] != b'\n' {
+                if bytes[end] == b'\\' {
+                    escaped = true;
+                    end += 1;
+                }
+                end += 1;
+            }
+            let content_end = end.min(size);
+            let end = (end + 1).min(size);
+            if quote == b'"' {
+                let value = if escaped {
+                    None
+                } else {
+                    Some(text.get(index + 1..content_end).unwrap_or("").to_owned())
+                };
+                strings.insert(index, value);
+            }
+            blank(&mut out, index + 1, end.saturating_sub(1).max(index + 1));
+            index = end;
+        } else {
+            index += 1;
+        }
+    }
+    (String::from_utf8(out).unwrap_or_else(|_| text.to_owned()), strings)
+}
+
+fn go_cases(kind: &str, text: &str) -> Vec<String> {
+    let (view, strings) = go_view(text);
+    if kind == "test" {
+        static TEST: OnceLock<Regex> = OnceLock::new();
+        let regex = TEST.get_or_init(|| {
+            Regex::new(r"(?m)^func[ \t]+(Test(?:[^a-z\W]\w*)?)[ \t]*\([ \t]*\w+[ \t]+\*[ \t]*testing[ \t]*\.[ \t]*T[ \t]*\)")
+                .expect("go test regex")
+        });
+        return regex
+            .captures_iter(&view)
+            .filter_map(|captures| captures.get(1).map(|m| m.as_str().to_owned()))
+            .collect();
+    }
+    let (macro_name, prefix) = match kind {
+        "scenario" => ("Scenario", "scenario_"),
+        "benchmark" => ("Bench", "bench_"),
+        _ => return vec![],
+    };
+    let pattern = format!(r"\bnanolize[ \t]*\.[ \t]*{macro_name}[ \t\n]*\(");
+    let regex = Regex::new(&pattern).expect("go registration regex");
+    let bytes = view.as_bytes();
+    let mut cases = Vec::new();
+    for matched in regex.find_iter(&view) {
+        let mut at = matched.end();
+        while at < bytes.len() && matches!(bytes[at], b' ' | b'\t' | b'\n') {
+            at += 1;
+        }
+        if let Some(Some(value)) = strings.get(&at) {
+            cases.push(format!("{prefix}{value}"));
+        }
+    }
+    cases
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RustTokKind {
+    Word,
+    String,
+    Char,
+    Life,
+    Number,
+    Punct,
+}
+
+#[derive(Clone, Debug)]
+struct RustTok {
+    kind: RustTokKind,
+    start: usize,
+    end: usize,
+}
+
+fn rust_tokens(text: &str) -> Vec<RustTok> {
+    let bytes = text.as_bytes();
+    let size = bytes.len();
+    let mut found = Vec::new();
+    let mut at = 0usize;
+    while at < size {
+        let ch = text[at..].chars().next().unwrap();
+        if ch.is_whitespace() {
+            at += ch.len_utf8();
+        } else if text[at..].starts_with("//") {
+            at = text[at..]
+                .find('\n')
+                .map(|offset| at + offset)
+                .unwrap_or(size);
+        } else if text[at..].starts_with("/*") {
+            let mut depth = 1usize;
+            at += 2;
+            while at < size && depth > 0 {
+                if text[at..].starts_with("/*") {
+                    depth += 1;
+                    at += 2;
+                } else if text[at..].starts_with("*/") {
+                    depth -= 1;
+                    at += 2;
+                } else {
+                    at += text[at..].chars().next().unwrap().len_utf8();
+                }
+            }
+        } else if ch == '"' {
+            let mut end = at + 1;
+            while end < size {
+                let current = text[end..].chars().next().unwrap();
+                if current == '"' {
+                    end += 1;
+                    break;
+                }
+                if current == '\\' {
+                    end += 1;
+                    if end < size {
+                        end += text[end..].chars().next().unwrap().len_utf8();
+                    }
+                } else {
+                    end += current.len_utf8();
+                }
+            }
+            let end = end.min(size);
+            found.push(RustTok {
+                kind: RustTokKind::String,
+                start: at,
+                end,
+            });
+            at = end;
+        } else if ch == '\'' {
+            if text[at + 1..].starts_with('\\') {
+                let after_bs = at + 2;
+                let mut end = if after_bs < size {
+                    after_bs + text[after_bs..].chars().next().unwrap().len_utf8()
+                } else {
+                    size
+                };
+                let close = text.get(end..).and_then(|tail| tail.find("'")).map(|offset| end + offset);
+                let end2 = close.map(|position| position + 1).unwrap_or(size);
+                end = end2;
+                found.push(RustTok {
+                    kind: RustTokKind::Char,
+                    start: at,
+                    end,
+                });
+                at = end;
+            } else {
+                let after = at + 1;
+                let mut handled = false;
+                if after < size {
+                    let current = text[after..].chars().next().unwrap();
+                    let len = current.len_utf8();
+                    if current != '\'' && after + len < size && bytes[after + len] == b'\'' {
+                        let end = after + len + 1;
+                        found.push(RustTok {
+                            kind: RustTokKind::Char,
+                            start: at,
+                            end,
+                        });
+                        at = end;
+                        handled = true;
+                    }
+                }
+                if !handled {
+                    let mut end = at + 1;
+                    while end < size {
+                        let current = text[end..].chars().next().unwrap();
+                        if current == '_' || current.is_alphanumeric() {
+                            end += current.len_utf8();
+                        } else {
+                            break;
+                        }
+                    }
+                    let kind = if end > at + 1 {
+                        RustTokKind::Life
+                    } else {
+                        RustTokKind::Punct
+                    };
+                    found.push(RustTok { kind, start: at, end });
+                    at = end;
+                }
+            }
+        } else if ch == '_' || ch.is_alphabetic() {
+            let mut end = at + ch.len_utf8();
+            while end < size {
+                let current = text[end..].chars().next().unwrap();
+                if current == '_' || current.is_alphanumeric() {
+                    end += current.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            let mut kind = RustTokKind::Word;
+            let word = &text[at..end];
+            if matches!(word, "r" | "br" | "cr")
+                && end < size
+                && matches!(bytes[end], b'"' | b'#')
+            {
+                let mut hashes = end;
+                while hashes < size && bytes[hashes] == b'#' {
+                    hashes += 1;
+                }
+                if hashes < size && bytes[hashes] == b'"' {
+                    let closing = format!("\"{}", "#".repeat(hashes - end));
+                    let close = text[hashes + 1..]
+                        .find(&closing)
+                        .map(|offset| hashes + 1 + offset);
+                    end = close
+                        .map(|position| position + closing.len())
+                        .unwrap_or(size);
+                    kind = RustTokKind::String;
+                } else if word == "r" && hashes == end + 1 && hashes < size {
+                    let current = text[hashes..].chars().next().unwrap();
+                    if current == '_' || current.is_alphabetic() {
+                        let mut raw_end = hashes + current.len_utf8();
+                        while raw_end < size {
+                            let next = text[raw_end..].chars().next().unwrap();
+                            if next == '_' || next.is_alphanumeric() {
+                                raw_end += next.len_utf8();
+                            } else {
+                                break;
+                            }
+                        }
+                        end = raw_end;
+                    }
+                }
+            }
+            found.push(RustTok {
+                kind,
+                start: at,
+                end,
+            });
+            at = end;
+        } else if ch.is_ascii_digit() {
+            let mut end = at + ch.len_utf8();
+            while end < size {
+                let current = text[end..].chars().next().unwrap();
+                if current == '_' || current.is_alphanumeric() {
+                    end += current.len_utf8();
+                } else if current == '.'
+                    && end + 1 < size
+                    && text[end + 1..]
+                        .chars()
+                        .next()
+                        .is_some_and(|next| next.is_ascii_digit())
+                {
+                    end += 1;
+                } else {
+                    break;
+                }
+            }
+            found.push(RustTok {
+                kind: RustTokKind::Number,
+                start: at,
+                end,
+            });
+            at = end;
+        } else {
+            let end = if text[at..].starts_with("->") || text[at..].starts_with("=>") {
+                at + 2
+            } else {
+                at + ch.len_utf8()
+            };
+            found.push(RustTok {
+                kind: RustTokKind::Punct,
+                start: at,
+                end,
+            });
+            at = end;
+        }
+    }
+    found
+}
+
+struct RustSource<'a> {
+    text: &'a str,
+    tokens: Vec<RustTok>,
+}
+
+impl<'a> RustSource<'a> {
+    fn new(text: &'a str) -> Self {
+        Self {
+            text,
+            tokens: rust_tokens(text),
+        }
+    }
+
+    fn said(&self, index: isize) -> &'a str {
+        if index < 0 || index as usize >= self.tokens.len() {
+            return "";
+        }
+        let token = &self.tokens[index as usize];
+        &self.text[token.start..token.end]
+    }
+
+    fn kind(&self, index: isize) -> Option<RustTokKind> {
+        if index < 0 || index as usize >= self.tokens.len() {
+            None
+        } else {
+            Some(self.tokens[index as usize].kind)
+        }
+    }
+
+    fn punct(&self, index: isize, characters: &str) -> bool {
+        self.kind(index) == Some(RustTokKind::Punct) && characters.contains(self.said(index))
+    }
+
+    fn closing(&self, index: isize) -> usize {
+        let mut depth = 0i32;
+        for at in (index.max(0) as usize)..self.tokens.len() {
+            if self.punct(at as isize, "([{") {
+                depth += 1;
+            } else if self.punct(at as isize, ")]}") {
+                depth -= 1;
+                if depth == 0 {
+                    return at;
+                }
+            }
+        }
+        self.tokens.len()
+    }
+
+    fn name(&self, index: isize) -> (Option<String>, usize) {
+        if self.kind(index + 1) == Some(RustTokKind::Word) {
+            return (Some(self.said(index + 1).to_owned()), 1);
+        }
+        if self.punct(index + 1, "$") && self.kind(index + 2) == Some(RustTokKind::Word) {
+            return (Some(format!("${}", self.said(index + 2))), 2);
+        }
+        if self.punct(index + 1, "[") && self.punct(index + 2, "<") {
+            let closed = self.closing(index + 1);
+            if closed < self.tokens.len() && self.punct(closed as isize - 1, ">") {
+                let start = self.tokens[(index + 1) as usize].start;
+                let end = self.tokens[closed].end;
+                return (
+                    Some(self.text[start..end].to_owned()),
+                    closed - index as usize,
+                );
+            }
+        }
+        (None, 0)
+    }
+
+    fn body(&self, index: isize, named: usize) -> Option<usize> {
+        let mut round = 0i32;
+        let mut angle = 0i32;
+        let mut at = index + 1 + named as isize;
+        let size = self.tokens.len() as isize;
+        while at < size {
+            if self.kind(at) == Some(RustTokKind::Punct) {
+                let character = self.said(at);
+                if character == "(" || character == "[" {
+                    round += 1;
+                } else if character == ")" || character == "]" {
+                    round -= 1;
+                    if round < 0 {
+                        return None;
+                    }
+                } else if round == 0 {
+                    if character == "<" {
+                        angle += 1;
+                    } else if character == ">" {
+                        angle -= 1;
+                        if angle < 0 {
+                            return None;
+                        }
+                    } else if character == "{" {
+                        if angle == 0
+                            && !(self.punct(at - 1, "!")
+                                && self.kind(at - 2) == Some(RustTokKind::Word))
+                        {
+                            return Some(at as usize);
+                        }
+                        at = self.closing(at) as isize;
+                    } else if character == ";" {
+                        return None;
+                    } else if character == "}" {
+                        return None;
+                    }
+                }
+            } else if round == 0
+                && angle == 0
+                && self.said(at) == "fn"
+                && self.name(at).0.is_some()
+            {
+                return None;
+            }
+            at += 1;
+        }
+        None
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum RustListKey {
+    At(usize),
+    Push,
+}
+
+fn rust_cases(kind: &str, text: &str) -> Vec<String> {
+    let (collector, prefix) = match kind {
+        "test" => ("tests", "test_"),
+        "scenario" => ("scenarios", "scenario_"),
+        "benchmark" => ("benches", "bench_"),
+        _ => return vec![],
+    };
+    let source = RustSource::new(text);
+    let mut depth = 0i32;
+    let mut body = None;
+    for index in 0..source.tokens.len() {
+        let at = index as isize;
+        if source.kind(at) == Some(RustTokKind::Punct) {
+            let token = source.said(at);
+            if token == "{" {
+                depth += 1;
+            } else if token == "}" {
+                depth -= 1;
+            }
+        } else if depth == 0
+            && source.kind(at) == Some(RustTokKind::Word)
+            && source.said(at) == "fn"
+            && source.said(at + 1) == collector
+        {
+            if let Some(found) = source.body(at, 1) {
+                body = Some(found);
+                break;
+            }
+        }
+    }
+    let Some(body) = body else {
+        return vec![];
+    };
+    let close = source.closing(body as isize);
+    let mut stack: Vec<(char, usize)> = Vec::new();
+    let mut lists: BTreeMap<RustListKey, (Vec<(String, usize)>, usize)> = BTreeMap::new();
+    let mut at = body + 1;
+    while at < close {
+        if source.kind(at as isize) == Some(RustTokKind::Punct) {
+            let character = source.said(at as isize);
+            if character == "#"
+                && (source.punct(at as isize + 1, "[")
+                    || (source.punct(at as isize + 1, "!")
+                        && source.punct(at as isize + 2, "[")))
+            {
+                let bracket = if source.punct(at as isize + 1, "[") {
+                    at + 1
+                } else {
+                    at + 2
+                };
+                at = source.closing(bracket as isize) + 1;
+                continue;
+            }
+            if character == "("
+                && !stack.is_empty()
+                && !stack.iter().any(|(opened, _)| *opened == '{')
+            {
+                let (opened, where_index) = *stack.last().unwrap();
+                let key = if opened == '[' && source.punct(at as isize - 1, "[,") {
+                    Some(RustListKey::At(where_index))
+                } else if opened == '('
+                    && where_index == at - 1
+                    && source.said(where_index as isize - 1) == "push"
+                {
+                    Some(RustListKey::Push)
+                } else {
+                    None
+                };
+                if let Some(key) = key {
+                    let entry = lists.entry(key).or_insert_with(|| (Vec::new(), 0));
+                    let name = source.said(at as isize + 1);
+                    if source.kind(at as isize + 1) == Some(RustTokKind::String)
+                        && name.starts_with('"')
+                        && !name.contains('\\')
+                        && source.punct(at as isize + 2, ",")
+                    {
+                        if name.len() >= 2 {
+                            entry.0.push((
+                                name[1..name.len() - 1].to_owned(),
+                                source.tokens[at].start,
+                            ));
+                        } else {
+                            entry.1 += 1;
+                        }
+                    } else {
+                        entry.1 += 1;
+                    }
+                }
+            }
+            if let Some(first) = character.chars().next() {
+                if character == "(" || character == "[" || character == "{" {
+                    stack.push((first, at));
+                } else if (character == ")" || character == "]" || character == "}")
+                    && !stack.is_empty()
+                {
+                    stack.pop();
+                }
+            }
+        }
+        at += 1;
+    }
+    let mut read: Vec<(String, usize)> = lists
+        .into_values()
+        .flat_map(|(registrations, _)| registrations)
+        .collect();
+    read.sort_by_key(|(_, offset)| *offset);
+    read.into_iter()
+        .map(|(name, _)| format!("{prefix}{name}"))
+        .collect()
+}
+
+fn compiled_cases(language: &str, kind: &str, text: &str) -> Option<Vec<String>> {
+    match language {
+        "cpp" => Some(cpp_cases(kind, text)),
+        "go" => Some(go_cases(kind, text)),
+        "rust" => Some(rust_cases(kind, text)),
+        _ => None,
+    }
+}
+
+fn compiled_relative(path: &str) -> Option<String> {
+    if path.is_empty() || path.contains('\0') {
+        return None;
+    }
+    if path.starts_with('/')
+        || path.starts_with('\\')
+        || windows_absolute(path)
+    {
+        return None;
+    }
+    let replaced = path.replace('\\', "/");
+    let parts: Vec<&str> = replaced
+        .split('/')
+        .filter(|part| !part.is_empty() && *part != ".")
+        .collect();
+    if parts.iter().any(|part| *part == "..") {
+        return None;
+    }
+    if parts.is_empty() {
+        Some(".".to_owned())
+    } else {
+        Some(parts.join("/"))
+    }
+}
+
+/// Parse the words of a `nanolize-compiled` check command (the same shape as
+/// `nanolize.compiled.parse_command`), returning its repository-relative designed files or None
+/// where the command is refused.
+fn compiled_command_files(argv: &[String]) -> Option<Vec<String>> {
+    if argv.first().map(String::as_str) != Some("nanolize-compiled") {
+        return None;
+    }
+    if argv.get(1).map(String::as_str) != Some("run") {
+        return None;
+    }
+    let options = [
+        "--language",
+        "--kind",
+        "--shell",
+        "--jobs",
+        "--timeout",
+        "--report",
+        "--calls",
+        "--only",
+        "--case",
+        "--sample-seconds",
+        "--max-call-seconds",
+        "--case-seconds",
+    ];
+    let mut language: Option<String> = None;
+    let mut kind: Option<String> = None;
+    let mut shell: Option<String> = None;
+    let mut report: Option<String> = None;
+    let mut files: Vec<String> = Vec::new();
+    let mut positional = false;
+    let mut index = 2usize;
+    while index < argv.len() {
+        let arg = &argv[index];
+        if positional {
+            files.push(arg.clone());
+            index += 1;
+            continue;
+        }
+        if arg == "--" {
+            positional = true;
+            index += 1;
+            continue;
+        }
+        if arg.starts_with("--") {
+            let (name, inline) = match arg.split_once('=') {
+                Some((name, value)) => (name, Some(value.to_owned())),
+                None => (arg.as_str(), None),
+            };
+            if !options.contains(&name) {
+                return None;
+            }
+            let value = match inline {
+                Some(value) => value,
+                None => {
+                    index += 1;
+                    argv.get(index)?.clone()
+                }
+            };
+            match name {
+                "--language" => language = Some(value),
+                "--kind" => kind = Some(value),
+                "--shell" => shell = Some(value),
+                "--report" => report = Some(value),
+                _ => {}
+            }
+            index += 1;
+            continue;
+        }
+        if arg.starts_with('-') && arg != "-" {
+            return None;
+        }
+        files.push(arg.clone());
+        index += 1;
+    }
+    let language = language?;
+    let kind = kind?;
+    let shell = shell?;
+    let report = report?;
+    if !matches!(language.as_str(), "cpp" | "rust" | "go") {
+        return None;
+    }
+    if !matches!(kind.as_str(), "test" | "scenario" | "benchmark") {
+        return None;
+    }
+    if report.starts_with('/')
+        || report.starts_with('\\')
+        || windows_absolute(&report)
+        || has_parent_part(&report)
+    {
+        return None;
+    }
+    if serde_json::from_str::<Value>(&shell).is_err() {
+        return None;
+    }
+    if files.is_empty() {
+        return None;
+    }
+    files
+        .iter()
+        .map(|path| compiled_relative(path))
+        .collect::<Option<Vec<_>>>()
+}
+
+// --- ES modules: imports and test names via tree-sitter ----------------------------------------
+
+fn es_node_text<'a>(node: Node<'_>, text: &'a str) -> &'a str {
+    &text[node.byte_range()]
+}
+
+fn es_children<'tree>(node: Node<'tree>) -> Vec<Node<'tree>> {
+    let mut cursor = node.walk();
+    node.named_children(&mut cursor).collect()
+}
+
+fn js_unescape(raw: &str) -> String {
+    let chars: Vec<char> = raw.chars().collect();
+    let mut out = String::new();
+    let mut index = 0usize;
+    while index < chars.len() {
+        let current = chars[index];
+        if current != '\\' {
+            out.push(current);
+            index += 1;
+            continue;
+        }
+        index += 1;
+        let Some(&escaped) = chars.get(index) else {
+            out.push('\\');
+            break;
+        };
+        index += 1;
+        match escaped {
+            'n' => out.push('\n'),
+            'r' => out.push('\r'),
+            't' => out.push('\t'),
+            'b' => out.push('\u{0008}'),
+            'f' => out.push('\u{000c}'),
+            'v' => out.push('\u{000b}'),
+            '0' => out.push('\0'),
+            '\n' => {}
+            '\r' => {
+                if matches!(chars.get(index), Some('\n')) {
+                    index += 1;
+                }
+            }
+            'x' => {
+                let mut hex = String::new();
+                for _ in 0..2 {
+                    if let Some(&digit) = chars.get(index) {
+                        hex.push(digit);
+                        index += 1;
+                    }
+                }
+                if let Ok(value) = u32::from_str_radix(&hex, 16)
+                    && let Some(character) = char::from_u32(value)
+                {
+                    out.push(character);
+                }
+            }
+            'u' => {
+                if matches!(chars.get(index), Some('{')) {
+                    index += 1;
+                    let mut hex = String::new();
+                    while index < chars.len() && chars[index] != '}' {
+                        hex.push(chars[index]);
+                        index += 1;
+                    }
+                    if matches!(chars.get(index), Some('}')) {
+                        index += 1;
+                    }
+                    if let Ok(value) = u32::from_str_radix(&hex, 16)
+                        && let Some(character) = char::from_u32(value)
+                    {
+                        out.push(character);
+                    }
+                } else {
+                    let mut hex = String::new();
+                    for _ in 0..4 {
+                        if let Some(&digit) = chars.get(index) {
+                            hex.push(digit);
+                            index += 1;
+                        }
+                    }
+                    if let Ok(value) = u32::from_str_radix(&hex, 16)
+                        && let Some(character) = char::from_u32(value)
+                    {
+                        out.push(character);
+                    }
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn js_string_value(node: Node<'_>, text: &str) -> Option<String> {
+    match node.kind() {
+        "string" => {
+            let raw = es_node_text(node, text);
+            if raw.len() < 2 {
+                return None;
+            }
+            Some(js_unescape(&raw[1..raw.len() - 1]))
+        }
+        "template_string" => {
+            if es_children(node)
+                .iter()
+                .any(|child| child.kind() == "template_substitution")
+            {
+                return None;
+            }
+            let raw = es_node_text(node, text);
+            if raw.len() < 2 {
+                return None;
+            }
+            Some(js_unescape(&raw[1..raw.len() - 1]))
+        }
+        _ => None,
+    }
+}
+
+fn es_keyword_rest<'a>(statement: &'a str, keyword: &str) -> &'a str {
+    statement
+        .trim_start()
+        .strip_prefix(keyword)
+        .unwrap_or("")
+        .trim_start()
+}
+
+fn es_import_prefix_typed(statement: &str) -> bool {
+    let rest = es_keyword_rest(statement, "import");
+    for keyword in ["typeof", "type"] {
+        if let Some(after) = rest.strip_prefix(keyword)
+            && after.starts_with(|c: char| c.is_whitespace())
+        {
+            if keyword == "typeof" {
+                return true;
+            }
+            let after = after.trim_start();
+            if after.starts_with(',') || after.starts_with('=') {
+                return false;
+            }
+            if let Some(after_from) = after.strip_prefix("from")
+                && after_from.starts_with(|c: char| c.is_whitespace())
+            {
+                let tail = after_from.trim_start();
+                if tail.starts_with('"') || tail.starts_with('\'') {
+                    return false;
+                }
+            }
+            return true;
+        }
+    }
+    false
+}
+
+fn es_export_prefix_typed(statement: &str) -> bool {
+    let rest = es_keyword_rest(statement, "export");
+    if let Some(after) = rest.strip_prefix("type")
+        && after.starts_with(|c: char| c.is_whitespace())
+    {
+        return true;
+    }
+    false
+}
+
+fn es_specifier_typed(specifier: Node<'_>, text: &str) -> bool {
+    let raw = es_node_text(specifier, text);
+    let words: Vec<&str> = raw.split_whitespace().collect();
+    matches!(words.first().copied(), Some("type") | Some("typeof"))
+        && matches!(words.len(), 2 | 4)
+}
+
+fn es_binding_flags(statement: Node<'_>, text: &str) -> Vec<bool> {
+    fn visit(node: Node<'_>, text: &str, in_import_clause: bool, flags: &mut Vec<bool>) {
+        for child in es_children(node) {
+            match child.kind() {
+                "import_clause" => visit(child, text, true, flags),
+                "named_imports" => {
+                    for specifier in es_children(child) {
+                        if specifier.kind() == "import_specifier" {
+                            flags.push(es_specifier_typed(specifier, text));
+                        }
+                    }
+                }
+                "export_clause" => {
+                    for specifier in es_children(child) {
+                        if specifier.kind() == "export_specifier" {
+                            flags.push(es_specifier_typed(specifier, text));
+                        }
+                    }
+                }
+                "namespace_import" => flags.push(false),
+                "identifier" if in_import_clause => flags.push(false),
+                _ => {}
+            }
+        }
+    }
+    let mut flags = Vec::new();
+    visit(statement, text, false, &mut flags);
+    flags
+}
+
+fn es_first_string_descendant<'tree>(node: Node<'tree>) -> Option<Node<'tree>> {
+    let mut stack = vec![node];
+    let mut found = None;
+    while let Some(current) = stack.pop() {
+        if matches!(current.kind(), "string" | "template_string") {
+            found = Some(current);
+        }
+        for child in es_children(current).into_iter().rev() {
+            stack.push(child);
+        }
+    }
+    found
+}
+
+fn es_call_name(func: Node<'_>, text: &str) -> Option<String> {
+    match func.kind() {
+        "identifier" => Some(es_node_text(func, text).to_owned()),
+        "member_expression" => {
+            let object = func.child_by_field_name("object")?;
+            let property = func.child_by_field_name("property")?;
+            if !matches!(property.kind(), "property_identifier" | "identifier") {
+                return None;
+            }
+            let object_name = es_call_name(object, text)?;
+            Some(format!("{object_name}.{}", es_node_text(property, text)))
+        }
+        "call_expression" => {
+            let inner = func.child_by_field_name("function")?;
+            let inner_name = es_call_name(inner, text)?;
+            Some(format!("{inner_name}()"))
+        }
+        _ => None,
+    }
+}
+
+#[derive(Clone, Debug)]
+struct EsCall {
+    name: String,
+    first: Option<String>,
+    start: usize,
+    end: usize,
+}
+
+fn es_test_names(mut calls: Vec<EsCall>) -> Vec<String> {
+    calls.sort_by_key(|call| call.start);
+    struct NamedCall {
+        parts: Vec<String>,
+        first: Option<String>,
+        start: usize,
+        end: usize,
+    }
+    let named: Vec<NamedCall> = calls
+        .into_iter()
+        .map(|call| NamedCall {
+            parts: call
+                .name
+                .replace("()", "")
+                .split('.')
+                .map(str::to_owned)
+                .collect(),
+            first: call.first,
+            start: call.start,
+            end: call.end,
+        })
+        .collect();
+    const TESTS: [&str; 3] = ["test", "it", "fit"];
+    const SUITES: [&str; 4] = ["describe", "suite", "fdescribe", "xdescribe"];
+    const NOT_RUN: [&str; 2] = ["skip", "todo"];
+    let suites: Vec<&NamedCall> = named
+        .iter()
+        .filter(|call| call.parts.first().is_some_and(|head| SUITES.contains(&head.as_str())))
+        .collect();
+    let within = |suite: &NamedCall, call: &NamedCall| {
+        suite.start < call.start && call.end <= suite.end
+    };
+    let mut names = Vec::new();
+    for call in &named {
+        let Some(head) = call.parts.first() else {
+            continue;
+        };
+        if !TESTS.contains(&head.as_str()) {
+            continue;
+        }
+        if call
+            .parts
+            .iter()
+            .skip(1)
+            .any(|part| NOT_RUN.contains(&part.as_str()))
+        {
+            continue;
+        }
+        let skipped = suites.iter().any(|suite| {
+            within(suite, call)
+                && (suite.parts.first().is_some_and(|head| head == "xdescribe")
+                    || suite
+                        .parts
+                        .iter()
+                        .skip(1)
+                        .any(|part| NOT_RUN.contains(&part.as_str())))
+        });
+        if skipped {
+            continue;
+        }
+        let Some(first) = call.first.as_ref() else {
+            continue;
+        };
+        let around: Vec<&str> = suites
+            .iter()
+            .filter(|suite| within(suite, call) && suite.first.is_some())
+            .filter_map(|suite| suite.first.as_deref())
+            .collect();
+        let mut name = around.join(" > ");
+        if !name.is_empty() {
+            name.push_str(" > ");
+        }
+        name.push_str(first);
+        names.push(name);
+    }
+    names
+}
+
+fn es_lexically_complete(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let size = bytes.len();
+    let mut index = 0usize;
+    let mut stack: Vec<u8> = Vec::new();
+    let mut in_template = false;
+    while index < size {
+        if in_template {
+            match bytes[index] {
+                b'\\' => index = (index + 2).min(size),
+                b'`' => {
+                    in_template = false;
+                    index += 1;
+                }
+                b'$' if index + 1 < size && bytes[index + 1] == b'{' => {
+                    stack.push(b'`');
+                    in_template = false;
+                    index += 2;
+                }
+                _ => index += 1,
+            }
+            continue;
+        }
+        match bytes[index] {
+            b'/' if index + 1 < size && bytes[index + 1] == b'/' => {
+                index += 2;
+                while index < size && bytes[index] != b'\n' {
+                    index += 1;
+                }
+            }
+            b'/' if index + 1 < size && bytes[index + 1] == b'*' => {
+                index += 2;
+                let mut closed = false;
+                while index + 1 < size {
+                    if bytes[index] == b'*' && bytes[index + 1] == b'/' {
+                        index += 2;
+                        closed = true;
+                        break;
+                    }
+                    index += 1;
+                }
+                if !closed {
+                    return false;
+                }
+            }
+            b'"' | b'\'' => {
+                let quote = bytes[index];
+                index += 1;
+                let mut closed = false;
+                while index < size {
+                    let byte = bytes[index];
+                    if byte == b'\\' {
+                        index = (index + 2).min(size);
+                        continue;
+                    }
+                    if byte == quote {
+                        index += 1;
+                        closed = true;
+                        break;
+                    }
+                    if byte == b'\n' || byte == b'\r' {
+                        return false;
+                    }
+                    index += 1;
+                }
+                if !closed {
+                    return false;
+                }
+            }
+            b'`' => {
+                in_template = true;
+                index += 1;
+            }
+            b'(' | b'[' | b'{' => {
+                stack.push(bytes[index]);
+                index += 1;
+            }
+            b')' | b']' | b'}' => {
+                let byte = bytes[index];
+                if byte == b'}' && stack.last() == Some(&b'`') {
+                    stack.pop();
+                    in_template = true;
+                    index += 1;
+                    continue;
+                }
+                let expected = match byte {
+                    b')' => b'(',
+                    b']' => b'[',
+                    _ => b'{',
+                };
+                match stack.pop() {
+                    Some(open) if open == expected => {}
+                    _ => return false,
+                }
+                index += 1;
+            }
+            _ => index += 1,
+        }
+    }
+    !in_template && stack.is_empty()
+}
+
+struct EsModule {
+    complete: bool,
+    imports: Vec<ImportRow>,
+    tests: Option<Vec<String>>,
+}
+
+fn es_parse_module(text: &str, source: &str) -> ScopeResult<EsModule> {
+    let suffix = suffix_of(source);
+    let grammar: tree_sitter::Language = match suffix {
+        ".tsx" => tree_sitter_typescript::LANGUAGE_TSX.into(),
+        ".ts" | ".mts" | ".cts" => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
+        _ => tree_sitter_javascript::LANGUAGE.into(),
+    };
+    let mut parser = Parser::new();
+    parser
+        .set_language(&grammar)
+        .map_err(|_| format!("Unsupported non-Python test source: {source}"))?;
+    let Some(tree) = parser.parse(text, None) else {
+        return err("SyntaxError");
+    };
+    let root = tree.root_node();
+    let complete = !root.has_error() || es_lexically_complete(text);
+    if !complete {
+        return Ok(EsModule {
+            complete: false,
+            imports: Vec::new(),
+            tests: None,
+        });
+    }
+
+    let mut raw_imports: Vec<(u64, usize, usize, String, bool)> = Vec::new();
+    let mut calls: Vec<EsCall> = Vec::new();
+    let mut stack: Vec<(Node<'_>, bool)> = vec![(root, false)];
+    while let Some((node, inside_import_statement)) = stack.pop() {
+        match node.kind() {
+            "import_statement" => {
+                let statement = es_node_text(node, text);
+                let position = node.start_position();
+                let line = position.row as u64 + 1;
+                let prefix_typed = es_import_prefix_typed(statement);
+                if let Some(source_node) = node.child_by_field_name("source") {
+                    if let Some(specifier) = js_string_value(source_node, text) {
+                        let flags = es_binding_flags(node, text);
+                        let type_only = prefix_typed
+                            || (!flags.is_empty() && flags.iter().all(|&flag| flag));
+                        raw_imports.push((
+                            line,
+                            position.column,
+                            node.start_byte(),
+                            specifier,
+                            type_only,
+                        ));
+                    }
+                } else if statement.contains("require")
+                    && let Some(literal) = es_first_string_descendant(node)
+                    && let Some(specifier) = js_string_value(literal, text)
+                {
+                    raw_imports.push((
+                        line,
+                        position.column,
+                        node.start_byte(),
+                        specifier,
+                        true,
+                    ));
+                }
+            }
+            "export_statement" => {
+                if let Some(source_node) = node.child_by_field_name("source")
+                    && let Some(specifier) = js_string_value(source_node, text)
+                {
+                    let statement = es_node_text(node, text);
+                    let position = node.start_position();
+                    let prefix_typed = es_export_prefix_typed(statement);
+                    let flags = es_binding_flags(node, text);
+                    let type_only = prefix_typed
+                        || (!flags.is_empty() && flags.iter().all(|&flag| flag));
+                    raw_imports.push((
+                        position.row as u64 + 1,
+                        position.column,
+                        node.start_byte(),
+                        specifier,
+                        type_only,
+                    ));
+                }
+            }
+            "call_expression" if !inside_import_statement => {
+                if let Some(function) = node.child_by_field_name("function") {
+                    let function_name = es_node_text(function, text);
+                    if function_name == "import" || function_name == "require" {
+                        if let Some(arguments) = node.child_by_field_name("arguments")
+                            && let Some(first) = es_children(arguments).into_iter().next()
+                            && let Some(specifier) = js_string_value(first, text)
+                        {
+                            let position = node.start_position();
+                            raw_imports.push((
+                                position.row as u64 + 1,
+                                position.column,
+                                node.start_byte(),
+                                specifier,
+                                true,
+                            ));
+                        }
+                    }
+                    if let Some(name) = es_call_name(function, text) {
+                        let first = node
+                            .child_by_field_name("arguments")
+                            .and_then(|arguments| es_children(arguments).into_iter().next())
+                            .and_then(|argument| js_string_value(argument, text));
+                        calls.push(EsCall {
+                            name,
+                            first,
+                            start: node.start_byte(),
+                            end: node.end_byte(),
+                        });
+                    }
+                }
+            }
+            _ => {}
+        }
+        let child_inside = inside_import_statement || node.kind() == "import_statement";
+        for child in es_children(node).into_iter().rev() {
+            stack.push((child, child_inside));
+        }
+    }
+    raw_imports.sort_by_key(|(line, column, start, _, _)| (*line, *column, *start));
+    let imports = raw_imports
+        .into_iter()
+        .map(|(line, _, _, module, conditional)| ImportRow {
+            module,
+            lineno: line,
+            conditional,
+        })
+        .collect();
+    let tests = Some(es_test_names(calls));
+    Ok(EsModule {
+        complete: true,
+        imports,
+        tests,
+    })
+}
+
+fn es_is_relative(specifier: &str) -> bool {
+    specifier == "." || specifier == ".." || specifier.starts_with("./") || specifier.starts_with("../")
+}
+
+fn posix_dirname(path: &str) -> &str {
+    match path.rfind('/') {
+        None => "",
+        Some(0) => "/",
+        Some(index) => &path[..index],
+    }
+}
+
+fn posix_splitext(path: &str) -> (&str, &str) {
+    let Some(dot) = path.rfind('.') else {
+        return (path, "");
+    };
+    let name_start = path.rfind('/').map(|index| index + 1).unwrap_or(0);
+    if dot <= name_start || path[name_start..dot].chars().all(|c| c == '.') {
+        return (path, "");
+    }
+    (&path[..dot], &path[dot..])
+}
+
+fn posix_normpath(value: &str) -> String {
+    let absolute = value.starts_with('/');
+    let mut parts: Vec<&str> = Vec::new();
+    for part in value.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                if parts.last().is_some_and(|last| *last != "..") {
+                    parts.pop();
+                } else if !absolute {
+                    parts.push("..");
+                }
+            }
+            other => parts.push(other),
+        }
+    }
+    let joined = parts.join("/");
+    if absolute {
+        format!("/{joined}")
+    } else if joined.is_empty() {
+        ".".to_owned()
+    } else {
+        joined
+    }
+}
+
+fn es_resolve(
+    specifier: &str,
+    importer: &str,
+    inventory: &BTreeSet<String>,
+) -> Option<String> {
+    if !es_is_relative(specifier) {
+        return None;
+    }
+    let dirname = posix_dirname(importer);
+    let joined = if dirname.is_empty() {
+        specifier.to_owned()
+    } else {
+        format!("{dirname}/{specifier}")
+    };
+    let mut base = posix_normpath(&joined);
+    if base == "." {
+        base = String::new();
+    }
+    let tried = [
+        ".ts", ".tsx", ".d.ts", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".json",
+    ];
+    let mut candidates: Vec<String> = Vec::new();
+    if !base.is_empty() && !specifier.ends_with('/') {
+        let (stem, suffix) = posix_splitext(&base);
+        let written: &[&str] = match suffix {
+            ".js" => &[".ts", ".tsx", ".d.ts"],
+            ".jsx" => &[".tsx"],
+            ".mjs" => &[".mts", ".d.mts"],
+            ".cjs" => &[".cts", ".d.cts"],
+            _ => &[],
+        };
+        for extension in written {
+            candidates.push(format!("{stem}{extension}"));
+        }
+        candidates.push(base.clone());
+        for extension in tried {
+            candidates.push(format!("{base}{extension}"));
+        }
+    }
+    for extension in tried {
+        if base.is_empty() {
+            candidates.push(format!("index{extension}"));
+        } else {
+            candidates.push(format!("{base}/index{extension}"));
+        }
+    }
+    candidates
+        .into_iter()
+        .find(|candidate| inventory.contains(candidate))
+}
+
+fn plan_inventory(plan: &Value) -> BTreeSet<String> {
+    let mut inventory = BTreeSet::new();
+    match plan.get("inventory") {
+        Some(Value::Array(items)) => {
+            for item in items {
+                if let Some(path) = item.as_str() {
+                    inventory.insert(path.to_owned());
+                }
+            }
+        }
+        Some(Value::Object(table)) => {
+            inventory.extend(table.keys().cloned());
+        }
+        _ => {}
+    }
+    inventory
+}
+
 fn posix_clean(value: &str) -> String {
     let leading = value.starts_with('/');
     let mut parts = vec![];
@@ -130,7 +1693,9 @@ pub fn node_source(node: &Value) -> ScopeResult<String> {
     if windows_absolute(source)
         || has_parent_part(source)
         || source.contains(':')
-        || !(suffix_of(source) == ".py" || is_node_source(source))
+        || !(suffix_of(source) == ".py"
+            || is_node_source(source)
+            || designed(source).is_some())
     {
         return err("test_nodes must remain inside the repository and name Python files, or TypeScript or JavaScript files");
     }
@@ -291,17 +1856,27 @@ struct PyModule {
 
 enum ParsedSource {
     Py(PyModule),
+    Es(EsModule),
+    Compiled { cases: Option<Vec<String>> },
 }
 
 fn parse_source(text: &str, source: &str) -> ScopeResult<ParsedSource> {
-    if !source.ends_with(".py") {
-        return err(format!("Unsupported non-Python test source: {source}"));
+    if source.ends_with(".py") {
+        let suite = ast::Suite::parse(text, source).map_err(|_| "SyntaxError".to_owned())?;
+        let offsets = std::iter::once(0)
+            .chain(text.match_indices('\n').map(|(pos, _)| pos + 1))
+            .collect();
+        return Ok(ParsedSource::Py(PyModule { suite, offsets }));
     }
-    let suite = ast::Suite::parse(text, source).map_err(|_| "SyntaxError".to_owned())?;
-    let offsets = std::iter::once(0)
-        .chain(text.match_indices('\n').map(|(pos, _)| pos + 1))
-        .collect();
-    Ok(ParsedSource::Py(PyModule { suite, offsets }))
+    if let Some((language, kind)) = designed(source) {
+        return Ok(ParsedSource::Compiled {
+            cases: compiled_cases(language, kind, text),
+        });
+    }
+    if is_node_source(source) {
+        return es_parse_module(text, source).map(ParsedSource::Es);
+    }
+    err(format!("Unsupported non-Python test source: {source}"))
 }
 
 fn collect_calls<'a>(stmts: &'a [Stmt], found: &mut Vec<&'a ast::ExprCall>) {
@@ -1206,6 +2781,39 @@ fn extract_imports(parsed: &ParsedSource, node_id: &str) -> ScopeResult<Vec<Impo
                 }
             })
         }
+        ParsedSource::Es(module) => {
+            if !module.complete {
+                let source = node_id.split("::").next().unwrap_or("");
+                return err(format!(
+                    "Test source does not close what it opens: {source}"
+                ));
+            }
+            if let Some(selector) = node_id.split_once("::").map(|(_, selector)| selector) {
+                let tests = module.tests.as_deref().unwrap_or(&[]);
+                let prefix = format!("{selector} > ");
+                let suffix = format!(" > {selector}");
+                let matched = tests
+                    .iter()
+                    .any(|name| name == selector || name.starts_with(&prefix) || name.ends_with(&suffix));
+                if !matched {
+                    return err(format!(
+                        "Declared test node is not statically defined in its source: {node_id}"
+                    ));
+                }
+            }
+            Ok(module.imports.clone())
+        }
+        ParsedSource::Compiled { cases } => {
+            if let Some(selector) = node_id.split_once("::").map(|(_, selector)| selector)
+                && let Some(cases) = cases
+                && !cases.iter().any(|name| name == selector)
+            {
+                return err(format!(
+                    "Declared test node is not statically defined in its source: {node_id}"
+                ));
+            }
+            Ok(Vec::new())
+        }
     }
 }
 
@@ -1285,6 +2893,13 @@ fn nodes_for_check(check: &Value, root: &Path) -> ScopeResult<Vec<String>> {
         }
         if argv[0] == "nanolize-compiled" {
             nodes.clear();
+            if let Some(files) = compiled_command_files(&argv) {
+                for file in files {
+                    if designed(&file).is_some() {
+                        nodes.push(file);
+                    }
+                }
+            }
         }
         if let Some(program) = program {
             for arg in &argv[program + 1..] {
@@ -1379,6 +2994,7 @@ pub fn inspect_check_scope(path: &str, plan: &Value) -> ScopeResult<Value> {
         }
     }
     let module_map = modules(&root, plan);
+    let inventory = plan_inventory(plan);
     let by_name = manifest_checks(plan);
     let by_name_map: HashMap<String, Value> = by_name.iter().cloned().collect();
 
@@ -1449,13 +3065,20 @@ pub fn inspect_check_scope(path: &str, plan: &Value) -> ScopeResult<Value> {
                     sources.insert(source.clone(), parsed);
                 }
                 let parsed = sources.get(&source).unwrap();
+                let es_source = matches!(parsed, ParsedSource::Es(_));
                 let items = extract_imports(parsed, node)?;
                 let mut import_values: Vec<Value> = vec![];
                 for item in items {
-                    let paths: Vec<String> = module_map
-                        .get(&item.module)
-                        .map(|set| set.iter().cloned().collect())
-                        .unwrap_or_default();
+                    let paths: Vec<String> = if es_source {
+                        es_resolve(&item.module, &source, &inventory)
+                            .into_iter()
+                            .collect()
+                    } else {
+                        module_map
+                            .get(&item.module)
+                            .map(|set| set.iter().cloned().collect())
+                            .unwrap_or_default()
+                    };
                     let mut related: BTreeSet<String> = BTreeSet::new();
                     for path in &paths {
                         if let Some(found) = owners.get(path) {
@@ -1531,4 +3154,424 @@ pub fn inspect_check_scope(path: &str, plan: &Value) -> ScopeResult<Value> {
     result.insert("issues".into(), Value::Array(issues));
     result.insert("limitations".into(), json!(LIMITATIONS));
     Ok(Value::Object(result))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    static TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    struct TempProject {
+        path: PathBuf,
+    }
+
+    impl TempProject {
+        fn new(label: &str) -> Self {
+            let counter = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let path = std::env::temp_dir().join(format!(
+                "subnano-check-scope-{label}-{}-{nanos}-{counter}",
+                std::process::id()
+            ));
+            fs::create_dir_all(&path).expect("create temp project");
+            Self { path }
+        }
+
+        fn write(&self, relative: &str, text: &str) {
+            let path = self.path.join(relative);
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).expect("create parent");
+            }
+            fs::write(path, text).expect("write fixture");
+        }
+    }
+
+    impl Drop for TempProject {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
+    fn check_named<'a>(result: &'a Value, name: &str) -> &'a Value {
+        result["checks"]
+            .as_array()
+            .expect("checks array")
+            .iter()
+            .find(|check| check["name"] == name)
+            .unwrap_or_else(|| panic!("missing check {name}"))
+    }
+
+    fn issue_for<'a>(result: &'a Value, name: &str) -> &'a Value {
+        result["issues"]
+            .as_array()
+            .expect("issues array")
+            .iter()
+            .find(|issue| issue["check"] == name)
+            .unwrap_or_else(|| panic!("missing issue for {name}"))
+    }
+
+    #[test]
+    fn designed_names_and_node_source_validation() {
+        assert_eq!(designed("tests/test_x.cpp"), Some(("cpp", "test")));
+        assert_eq!(designed("tests/bench_x.cpp"), Some(("cpp", "benchmark")));
+        assert_eq!(designed("tests/scenario_x.cpp"), Some(("cpp", "scenario")));
+        assert_eq!(designed("tests/test_x.rs"), Some(("rust", "test")));
+        assert_eq!(designed("tests/bench_x.rs"), Some(("rust", "benchmark")));
+        assert_eq!(designed("tests/foo_test.go"), Some(("go", "test")));
+        assert_eq!(designed("tests/bench_x.go"), Some(("go", "benchmark")));
+        assert_eq!(designed("tests/scenario_x.go"), Some(("go", "scenario")));
+        assert_eq!(designed("tests/test_x.go"), None);
+        assert_eq!(designed("tests/test_X.cpp"), None);
+        assert_eq!(designed("src/app.ts"), None);
+
+        assert_eq!(
+            node_source(&json!("tests/a.test.ts::suite > case")).expect("es node"),
+            "tests/a.test.ts"
+        );
+        assert_eq!(
+            node_source(&json!("tests/test_x.cpp::test_basic")).expect("cpp node"),
+            "tests/test_x.cpp"
+        );
+        assert_eq!(
+            node_source(&json!("tests/foo_test.go::TestAlpha")).expect("go node"),
+            "tests/foo_test.go"
+        );
+        assert_eq!(
+            node_source(&json!("tests/test_x.rs::test_one")).expect("rust node"),
+            "tests/test_x.rs"
+        );
+        assert_eq!(
+            node_source(&json!(".\\tests\\.\\a.test.ts")).expect_err("backslash"),
+            "test_nodes must contain repository-local Python node IDs"
+        );
+        assert!(node_source(&json!("tests/a.test.ts::")).is_err());
+        assert!(node_source(&json!("../escape.test.ts")).is_err());
+        assert!(node_source(&json!("tests/a.d.ts")).is_err());
+        assert!(node_source(&json!("tests/test_X.cpp")).is_err());
+        assert!(node_source(&json!("tests/test_x.go")).is_err());
+        assert!(node_source(&json!("C:/tests/a.test.ts")).is_err());
+    }
+
+    #[test]
+    fn es_resolve_matches_extension_rules() {
+        let inventory: BTreeSet<String> = [
+            "src/retired.ts",
+            "src/kept.ts",
+            "src/util.ts",
+            "src/widget.tsx",
+            "src/data.json",
+            "src/dir/index.ts",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        assert_eq!(
+            es_resolve("../src/retired", "tests/a.test.ts", &inventory).as_deref(),
+            Some("src/retired.ts")
+        );
+        assert_eq!(es_resolve("./retired", "tests/a.test.ts", &inventory), None);
+        assert_eq!(
+            es_resolve("../src/util.js", "tests/a.test.ts", &inventory).as_deref(),
+            Some("src/util.ts")
+        );
+        assert_eq!(
+            es_resolve("./widget.jsx", "src/kept.ts", &inventory).as_deref(),
+            Some("src/widget.tsx")
+        );
+        assert_eq!(
+            es_resolve("./dir", "src/kept.ts", &inventory).as_deref(),
+            Some("src/dir/index.ts")
+        );
+        assert_eq!(es_resolve("some-package", "tests/a.test.ts", &inventory), None);
+        assert_eq!(es_resolve("./missing", "tests/a.test.ts", &inventory), None);
+    }
+
+    #[test]
+    fn scope_audit_es_imports_selectors_and_retired_mapping() {
+        let project = TempProject::new("es");
+        project.write("src/retired.ts", "export function a() { return 1; }\n");
+        project.write("src/retired2.ts", "export const c = 2;\n");
+        project.write("src/kept.ts", "export type T = number;\nexport function b() { return 2; }\n");
+        project.write("src/util.ts", "export const u = 3;\n");
+        project.write(
+            "tests/alpha.test.ts",
+            r#"import { a } from "../src/retired";
+import type { T } from "../src/kept";
+import { b } from "../src/util.js";
+export { c } from "../src/retired2";
+import "./side";
+const d = await import("../src/retired");
+const e = require("../src/kept");
+
+describe("math", () => {
+  test("adds", () => {
+    expect(a()).toBe(1);
+  });
+  it.skip("skipped", () => {});
+  test.todo("later", () => {});
+});
+
+test.each([1])("case %i", () => {});
+"#,
+        );
+        project.write(
+            "tests/beta.test.ts",
+            r#"import { type T } from "../src/kept";
+import { b } from "../src/util";
+describe("outer", () => {
+  describe.skip("hidden", () => {
+    test("not run", () => {});
+  });
+  test("ok", () => { b(); });
+});
+"#,
+        );
+        project.write(
+            "tests/incomplete.test.ts",
+            "import { x } from \"../src/kept\";\ntest(\"unclosed\", () => {\n  const s = \"oops;\n});\n",
+        );
+        let plan = json!({
+            "inventory": [
+                "src/retired.ts", "src/retired2.ts", "src/kept.ts", "src/util.ts",
+                "tests/alpha.test.ts", "tests/beta.test.ts", "tests/incomplete.test.ts"
+            ],
+            "selection": {"kept": ["capB", "capC"]},
+            "capabilities": [
+                {"id": "capA", "files": ["src/retired.ts", "src/retired2.ts"]},
+                {"id": "capB", "files": ["src/kept.ts"]},
+                {"id": "capC", "files": ["src/util.ts"]}
+            ],
+            "manifest": {"checks": [
+                {
+                    "name": "node-alpha",
+                    "test_nodes": ["tests/alpha.test.ts::math > adds", "tests/alpha.test.ts::case %i"],
+                    "capabilities": ["capB"]
+                },
+                {
+                    "name": "node-beta",
+                    "test_nodes": ["tests/beta.test.ts::outer > ok"],
+                    "capabilities": ["capB", "capC"]
+                },
+                {
+                    "name": "node-bad-selector",
+                    "test_nodes": ["tests/alpha.test.ts::math > missing"],
+                    "capabilities": []
+                },
+                {
+                    "name": "es-incomplete",
+                    "test_nodes": ["tests/incomplete.test.ts"],
+                    "capabilities": []
+                }
+            ]}
+        });
+        let result = inspect_check_scope(project.path.to_str().expect("root"), &plan)
+            .expect("inspect es scope");
+
+        assert_eq!(result["status"], "needs_review");
+        let alpha = check_named(&result, "node-alpha");
+        assert_eq!(alpha["status"], "inspected");
+        assert_eq!(
+            alpha["test_nodes"],
+            json!(["tests/alpha.test.ts::case %i", "tests/alpha.test.ts::math > adds"])
+        );
+        let imports = alpha["imports"].as_array().expect("alpha imports");
+        assert_eq!(imports.len(), 14);
+        let first = &imports[0];
+        assert_eq!(first["module"], "../src/retired");
+        assert_eq!(first["lineno"], 1);
+        assert_eq!(first["conditional"], false);
+        assert_eq!(first["test_node"], "tests/alpha.test.ts::case %i");
+        assert_eq!(first["paths"], json!(["src/retired.ts"]));
+        assert_eq!(first["capabilities"], json!(["capA"]));
+        assert_eq!(first["retired_capabilities"], json!(["capA"]));
+        assert_eq!(imports[1]["module"], "../src/kept");
+        assert_eq!(imports[1]["conditional"], true);
+        assert_eq!(imports[2]["paths"], json!(["src/util.ts"]));
+        assert_eq!(imports[3]["paths"], json!(["src/retired2.ts"]));
+        assert_eq!(imports[4]["module"], "./side");
+        assert_eq!(imports[4]["paths"], json!([]));
+        assert_eq!(imports[5]["conditional"], true); // dynamic import()
+        assert_eq!(imports[6]["conditional"], true); // require()
+        // The second node repeats the same imports in the same order.
+        assert_eq!(imports[7]["module"], "../src/retired");
+        assert_eq!(imports[7]["test_node"], "tests/alpha.test.ts::math > adds");
+        let issue = issue_for(&result, "node-alpha");
+        assert_eq!(issue["code"], "check_scope_mapping_incomplete");
+        assert_eq!(issue["capabilities"], json!(["capA"]));
+        assert_eq!(issue["paths"], json!(["tests/alpha.test.ts"]));
+
+        let beta = check_named(&result, "node-beta");
+        assert_eq!(beta["status"], "inspected");
+        assert_eq!(
+            beta["test_nodes"],
+            json!(["tests/beta.test.ts::outer > ok"])
+        );
+        let beta_imports = beta["imports"].as_array().expect("beta imports");
+        assert_eq!(beta_imports.len(), 2);
+        assert_eq!(beta_imports[0]["module"], "../src/kept");
+        assert_eq!(beta_imports[0]["conditional"], true);
+        assert_eq!(beta_imports[1]["module"], "../src/util");
+        assert_eq!(beta_imports[1]["conditional"], false);
+        assert_eq!(beta_imports[1]["paths"], json!(["src/util.ts"]));
+
+        let bad_selector = check_named(&result, "node-bad-selector");
+        assert_eq!(bad_selector["status"], "invalid");
+        assert_eq!(
+            issue_for(&result, "node-bad-selector")["detail"],
+            "Declared test node is not statically defined in its source: tests/alpha.test.ts::math > missing"
+        );
+        // skip/todo tests and tests inside describe.skip are not statically defined either.
+        assert!(extract_imports(
+            &parse_source(
+                "describe(\"outer\", () => { describe.skip(\"hidden\", () => { test(\"no\", () => {}); }); });",
+                "tests/x.test.ts"
+            )
+            .expect("parse"),
+            "tests/x.test.ts::outer > hidden > no"
+        )
+        .is_err());
+
+        let incomplete = check_named(&result, "es-incomplete");
+        assert_eq!(incomplete["status"], "invalid");
+        assert_eq!(
+            issue_for(&result, "es-incomplete")["detail"],
+            "Test source does not close what it opens: tests/incomplete.test.ts"
+        );
+    }
+
+    #[test]
+    fn scope_audit_compiled_designed_files_and_command() {
+        let project = TempProject::new("compiled");
+        project.write(
+            "tests/test_old.cpp",
+            r#"#include "nanolize.h"
+// first case
+NANOLIZE_TEST(basic) {
+  expect(1);
+}
+NANOLIZE_SETUP(basic) { }
+void unrelated() {}
+#if 0
+NANOLIZE_TEST(dead) {}
+#endif
+"#,
+        );
+        project.write(
+            "tests/foo_test.go",
+            r#"package tests
+import "testing"
+func TestAlpha(t *testing.T) {}
+func Testbeta(t *testing.T) {}
+func TestGamma(t *testing.T) {}
+"#,
+        );
+        project.write(
+            "tests/test_unit.rs",
+            r#"pub fn tests() -> Vec<(&'static str, fn())> {
+    vec![
+        // one case
+        ("one", one),
+        ("two", two),
+    ]
+}
+fn one() {}
+fn two() {}
+"#,
+        );
+        let plan = json!({
+            "inventory": [
+                "tests/test_old.cpp", "tests/foo_test.go", "tests/test_unit.rs"
+            ],
+            "selection": {"kept": []},
+            "capabilities": [],
+            "manifest": {"checks": [
+                {"name": "cpp-old", "test_nodes": ["tests/test_old.cpp::test_basic"], "capabilities": []},
+                {"name": "cpp-bad", "test_nodes": ["tests/test_old.cpp::test_dead"], "capabilities": []},
+                {"name": "go-old", "test_nodes": ["tests/foo_test.go::TestAlpha", "tests/foo_test.go::TestGamma"], "capabilities": []},
+                {"name": "go-bad", "test_nodes": ["tests/foo_test.go::Testbeta"], "capabilities": []},
+                {"name": "rust-old", "test_nodes": ["tests/test_unit.rs::test_one", "tests/test_unit.rs::test_two"], "capabilities": []},
+                {"name": "rust-bad", "test_nodes": ["tests/test_unit.rs::test_three"], "capabilities": []},
+                {"name": "compiled-argv", "argv": [
+                    "nanolize-compiled", "run", "--language", "cpp", "--kind", "test",
+                    "--shell", "{\"kind\":\"sources\",\"sources\":[\"src/*.cpp\"]}",
+                    "--report", "{junit_path}", "--", "tests/test_old.cpp", "tests/foo_test.go"
+                ], "capabilities": []}
+            ]}
+        });
+        let result = inspect_check_scope(project.path.to_str().expect("root"), &plan)
+            .expect("inspect compiled scope");
+        for name in ["cpp-old", "go-old", "rust-old", "compiled-argv"] {
+            let check = check_named(&result, name);
+            assert_eq!(check["status"], "inspected", "{name}");
+            assert_eq!(check["imports"], json!([]), "{name}");
+        }
+        assert_eq!(
+            check_named(&result, "compiled-argv")["test_nodes"],
+            json!(["tests/foo_test.go", "tests/test_old.cpp"])
+        );
+        for name in ["cpp-bad", "go-bad", "rust-bad"] {
+            assert_eq!(check_named(&result, name)["status"], "invalid", "{name}");
+            assert!(
+                issue_for(&result, name)["detail"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("Declared test node is not statically defined in its source:")
+            );
+        }
+        assert_eq!(
+            check_named(&result, "cpp-bad")["test_nodes"],
+            json!(["tests/test_old.cpp::test_dead"])
+        );
+
+        let files = compiled_command_files(&[
+            "nanolize-compiled".into(),
+            "run".into(),
+            "--language=cpp".into(),
+            "--kind".into(),
+            "test".into(),
+            "--shell".into(),
+            "{}".into(),
+            "--report".into(),
+            "{junit_path}".into(),
+            "--".into(),
+            "./tests/test_old.cpp".into(),
+        ])
+        .expect("parsed compiled command");
+        assert_eq!(files, vec!["tests/test_old.cpp"]);
+        assert!(compiled_command_files(&[
+            "nanolize-compiled".into(),
+            "build".into(),
+            "--language".into(),
+            "cpp".into(),
+        ])
+        .is_none());
+        assert!(compiled_command_files(&[
+            "nanolize-compiled".into(),
+            "run".into(),
+            "--unknown".into(),
+            "x".into(),
+        ])
+        .is_none());
+        assert!(compiled_command_files(&[
+            "nanolize-compiled".into(),
+            "run".into(),
+            "--language".into(),
+            "cpp".into(),
+            "--kind".into(),
+            "test".into(),
+            "--shell".into(),
+            "{}".into(),
+            "--report".into(),
+            "{junit_path}".into(),
+            "--".into(),
+            "../outside.cpp".into(),
+        ])
+        .is_none());
+    }
 }

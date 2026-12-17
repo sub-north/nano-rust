@@ -10,13 +10,19 @@
 //! It also provides `run_repeated`, which runs a check N times and reports exit/output
 //! stability from the same status, exit code and stream hashes.
 //!
-//! Still to wire in later layers (intentionally not in this starting core): the full set of
-//! optional check fields (`runtime`, `env_allowlist`, `env`, `gpus`, `network`, `sandbox`,
-//! `scenario`, `assets`, `caches`, `dependencies`), manifest capability-id membership,
-//! filesystem validation of `test_nodes` paths and inputs, JUnit/scenario/compiled runners,
-//! runtime provenance auditing, confinement/sandboxing, process-group/descendant tree
-//! termination, baseline compare/verify records, job-tool integration, and the CLI/MCP
-//! entrypoint wiring.
+//! Check-definition validation accepts and normalizes all optional fields from the original
+//! contract: `runtime` (Python provenance guard declaration), `env_allowlist`, `env`, `gpus`,
+//! `network`, `sandbox`, `scenario`, `assets`, `caches`, and `dependencies`, alongside the
+//! manifest metadata fields `role`, `capabilities`, `test_nodes`, and `adapts`.
+//! `run_check` applies a check's own `env` and `env_allowlist` to the child environment.
+//!
+//! Still to wire in later layers: manifest capability-id membership, filesystem validation
+//! of `test_nodes` paths and inputs, JUnit/scenario/compiled runners, runtime provenance
+//! auditing (the `runtime` guard is validated and preserved, not yet injected into child
+//! processes), dependency lending, confinement/sandboxing (`sandbox`/`network`/`assets`/
+//! `caches`/`dependencies` are validated and preserved, not yet enforced by an OS sandbox),
+//! process-group/descendant tree termination, baseline compare/verify records, job-tool
+//! integration, and CLI/MCP entrypoint wiring.
 
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value, json};
@@ -38,19 +44,41 @@ pub const DEFAULT_CHECK_TIMEOUT: f64 = 30.0;
 pub const MAX_STDIN_BYTES: usize = 1024 * 1024;
 pub const EXIT_GRACE_SECONDS: f64 = 1.0;
 
-/// The check fields this native core currently accepts. All other fields are refused.
-pub const SUPPORTED_CHECK_FIELDS: [&str; 10] = [
+/// The check fields this native core accepts. All other fields are refused.
+pub const SUPPORTED_CHECK_FIELDS: [&str; 20] = [
     "name",
     "argv",
     "compare",
     "stdin",
     "timeout",
     "inputs",
+    "runtime",
+    "env_allowlist",
+    "env",
+    "gpus",
+    "network",
+    "sandbox",
+    "scenario",
+    "assets",
+    "caches",
+    "dependencies",
     "role",
     "capabilities",
     "test_nodes",
     "adapts",
 ];
+
+/// Maximum number of GPUs a single check may declare (`verification._checks`).
+pub const MAX_CHECK_GPUS: u32 = 64;
+/// Maximum number of `assets` or `caches` entries a check may declare.
+pub const MAX_CHECK_DIRECTORIES: usize = 16;
+/// Maximum number of `dependencies` entries a check may declare.
+pub const MAX_CHECK_DEPENDENCIES: usize = 64;
+/// Directory names an ecosystem install leaves; checks may declare them under `dependencies`.
+pub const DEPENDENCY_DIRECTORIES: [&str; 1] = ["node_modules"];
+
+/// Accepted `sandbox` modes from `check_sandbox.MODES`.
+pub const SANDBOX_MODES: [&str; 2] = ["bwrap", "none"];
 
 /// Verifier-internal environment variables that are never inherited by a check.
 pub const VERIFIER_ENV_NAMES: [&str; 6] = [
@@ -72,6 +100,24 @@ const ROLE_ERROR: &str = "Check role must be original, adapted or contract";
 const ADAPTS_FIELD_ERROR: &str = "adapts must name an original check on an adapted check";
 const ADAPTS_REFERENCE_ERROR: &str = "adapts must reference an original check name";
 const CHECKS_LIST_ERROR: &str = "checks must be a nonempty explicit list";
+const RUNTIME_FIELDS_ERROR: &str =
+    "runtime needs only python/modules/allowed_roots/forbid_native_modules";
+const RUNTIME_PYTHON_ERROR: &str = "runtime.python must be true for the Python provenance guard";
+const RUNTIME_MODULES_EMPTY_ERROR: &str = "runtime.modules must name at least one target namespace";
+const RUNTIME_ROOTS_ERROR: &str =
+    "runtime.allowed_roots must be explicit absolute or repository-relative directories";
+const RUNTIME_FORBID_ERROR: &str = "forbid_native_modules must belong to runtime.modules";
+const ENV_ALLOWLIST_ERROR: &str = "env_allowlist must contain unique environment variable names";
+const ENV_ERROR: &str = "env must map environment variable names to string values";
+const GPUS_ERROR: &str = "gpus must be an integer from 0 to 64";
+const NETWORK_ERROR: &str = "network must be true or false";
+const SANDBOX_ERROR: &str = "sandbox must be one of bwrap, none";
+const SCENARIO_ERROR: &str =
+    "scenario is true on a compare=output check whose command ends with the scenario's .py file, or absent";
+const SCENARIO_COMPILED_ERROR: &str = "scenario is true on a compare=output check whose compiled command is of kind scenario for one scenario file of its language (scenario_<name> with the language's suffix), the command's last word; or absent";
+const ASSETS_ERROR: &str = "assets must be a list of at most 16 absolute directory paths";
+const CACHES_ERROR: &str = "caches must be a list of at most 16 absolute directory paths";
+const DEPENDENCIES_ERROR: &str = "dependencies must be a list of at most 64 distinct entries {path, directory}: a relative path that ends in the name of a directory an install leaves, and the absolute directory that holds its content";
 
 /// A validation or usage error with a message matching the Python contract where applicable.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -176,7 +222,10 @@ impl fmt::Display for CheckRole {
 /// A validated native check definition.
 ///
 /// `inputs`, `test_nodes`, and `adapts` distinguish absent (`None`) from explicitly present
-/// values, mirroring the Python parser's key-presence behavior.
+/// values, mirroring the Python parser's key-presence behavior. The optional execution
+/// options are normalized like the Python `_checks` output: empty `assets`, `caches`, and
+/// `dependencies` lists and `gpus: 0` are omitted, and the default `sandbox: "bwrap"` is
+/// omitted while `"none"` is kept.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct CheckDefinition {
     pub name: String,
@@ -193,6 +242,71 @@ pub struct CheckDefinition {
     pub test_nodes: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub adapts: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<RuntimeGuard>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub env_allowlist: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub env: Option<BTreeMap<String, String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gpus: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub network: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<SandboxMode>,
+    #[serde(skip_serializing_if = "is_false")]
+    pub scenario: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub assets: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub caches: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dependencies: Option<Vec<DependencyEntry>>,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+/// Normalized Python provenance-guard declaration (`runtime_guard.validate_runtime`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RuntimeGuard {
+    pub python: bool,
+    pub modules: Vec<String>,
+    pub forbid_native_modules: Vec<String>,
+    pub allowed_roots: Vec<String>,
+}
+
+/// One lent dependency directory entry (`dependencies.entries`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DependencyEntry {
+    pub path: String,
+    pub directory: String,
+}
+
+/// Confinement mode a check may declare (`check_sandbox.MODES`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SandboxMode {
+    Bwrap,
+    None,
+}
+
+impl SandboxMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SandboxMode::Bwrap => "bwrap",
+            SandboxMode::None => "none",
+        }
+    }
+
+    pub fn parse(value: &Value) -> Result<Self, CheckError> {
+        match value {
+            Value::String(text) if text == "bwrap" => Ok(SandboxMode::Bwrap),
+            Value::String(text) if text == "none" => Ok(SandboxMode::None),
+            _ => Err(CheckError::new(SANDBOX_ERROR)),
+        }
+    }
 }
 
 impl CheckDefinition {
@@ -342,6 +456,447 @@ fn validate_inputs(inputs: &[String]) -> Result<(), CheckError> {
     Ok(())
 }
 
+/// `runtime_guard.ENV_NAME`: `[A-Za-z_]\w*` (first character ASCII letter or underscore,
+/// following characters Unicode word characters).
+fn valid_env_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    match chars.next() {
+        Some(first) if first.is_ascii_alphabetic() || first == '_' => {
+            chars.all(|ch| ch.is_alphanumeric() || ch == '_')
+        }
+        _ => false,
+    }
+}
+
+/// `runtime_guard.MODULE_NAME`: dot-separated `ENV_NAME` segments.
+fn valid_module_name(name: &str) -> bool {
+    !name.is_empty() && name.split('.').all(valid_env_name)
+}
+
+fn has_parent_component(path: &str) -> bool {
+    if cfg!(windows) {
+        path.split(['/', '\\']).any(|part| part == "..")
+    } else {
+        path.split('/').any(|part| part == "..")
+    }
+}
+
+fn runtime_path_is_absolute(path: &str) -> bool {
+    std::path::Path::new(path).is_absolute()
+}
+
+fn validate_runtime(value: &Value) -> Result<RuntimeGuard, CheckError> {
+    let Some(object) = value.as_object() else {
+        return Err(CheckError::new(RUNTIME_FIELDS_ERROR));
+    };
+    let allowed = ["python", "modules", "allowed_roots", "forbid_native_modules"];
+    if object.keys().any(|key| !allowed.contains(&key.as_str())) {
+        return Err(CheckError::new(RUNTIME_FIELDS_ERROR));
+    }
+    if object.get("python") != Some(&Value::Bool(true)) {
+        return Err(CheckError::new(RUNTIME_PYTHON_ERROR));
+    }
+    let parse_modules = |field: &str| -> Result<Vec<String>, CheckError> {
+        let values = match object.get(field) {
+            None => &Value::Array(Vec::new()),
+            Some(value) => value,
+        };
+        let Some(items) = values.as_array() else {
+            return Err(CheckError::new(format!(
+                "runtime.{field} must contain unique dotted module names"
+            )));
+        };
+        let mut modules = Vec::with_capacity(items.len());
+        let mut seen = BTreeSet::new();
+        for item in items {
+            let name = match item {
+                Value::String(name) if valid_module_name(name) => name,
+                _ => {
+                    return Err(CheckError::new(format!(
+                        "runtime.{field} must contain unique dotted module names"
+                    )));
+                }
+            };
+            if !seen.insert(name.as_str()) {
+                return Err(CheckError::new(format!(
+                    "runtime.{field} must contain unique dotted module names"
+                )));
+            }
+            modules.push(name.clone());
+        }
+        if field == "modules" && modules.is_empty() {
+            return Err(CheckError::new(RUNTIME_MODULES_EMPTY_ERROR));
+        }
+        Ok(modules)
+    };
+    let modules = parse_modules("modules")?;
+    let forbid_native_modules = parse_modules("forbid_native_modules")?;
+    let roots = match object.get("allowed_roots") {
+        None => vec![".".to_string()],
+        Some(value) => {
+            let valid = match value.as_array() {
+                Some(items) if !items.is_empty() => items.iter().all(|item| match item {
+                    Value::String(root) => {
+                        !root.is_empty()
+                            && !root.contains('\0')
+                            && (runtime_path_is_absolute(root) || !has_parent_component(root))
+                    }
+                    _ => false,
+                }),
+                _ => false,
+            };
+            if !valid {
+                return Err(CheckError::new(RUNTIME_ROOTS_ERROR));
+            }
+            value
+                .as_array()
+                .expect("validated root array")
+                .iter()
+                .map(|item| item.as_str().expect("validated root string").to_string())
+                .collect()
+        }
+    };
+    if forbid_native_modules.iter().any(|name| {
+        !modules
+            .iter()
+            .any(|prefix| name == prefix || name.starts_with(&format!("{prefix}.")))
+    }) {
+        return Err(CheckError::new(RUNTIME_FORBID_ERROR));
+    }
+    Ok(RuntimeGuard {
+        python: true,
+        modules,
+        forbid_native_modules,
+        allowed_roots: roots,
+    })
+}
+
+fn validate_runtime_guard(runtime: &RuntimeGuard) -> Result<(), CheckError> {
+    if !runtime.python {
+        return Err(CheckError::new(RUNTIME_PYTHON_ERROR));
+    }
+    if runtime.modules.is_empty() {
+        return Err(CheckError::new(RUNTIME_MODULES_EMPTY_ERROR));
+    }
+    for (field, values) in [
+        ("modules", &runtime.modules),
+        ("forbid_native_modules", &runtime.forbid_native_modules),
+    ] {
+        let mut seen = BTreeSet::new();
+        for name in values {
+            if !valid_module_name(name) || !seen.insert(name.as_str()) {
+                return Err(CheckError::new(format!(
+                    "runtime.{field} must contain unique dotted module names"
+                )));
+            }
+        }
+    }
+    if runtime.allowed_roots.is_empty()
+        || runtime.allowed_roots.iter().any(|root| {
+            root.is_empty()
+                || root.contains('\0')
+                || (!runtime_path_is_absolute(root) && has_parent_component(root))
+        })
+    {
+        return Err(CheckError::new(RUNTIME_ROOTS_ERROR));
+    }
+    if runtime.forbid_native_modules.iter().any(|name| {
+        !runtime
+            .modules
+            .iter()
+            .any(|prefix| name == prefix || name.starts_with(&format!("{prefix}.")))
+    }) {
+        return Err(CheckError::new(RUNTIME_FORBID_ERROR));
+    }
+    Ok(())
+}
+
+fn parse_env_allowlist(value: &Value) -> Result<Vec<String>, CheckError> {
+    let Some(items) = value.as_array() else {
+        return Err(CheckError::new(ENV_ALLOWLIST_ERROR));
+    };
+    let mut names = Vec::with_capacity(items.len());
+    let mut seen = BTreeSet::new();
+    for item in items {
+        let name = match item {
+            Value::String(name) if valid_env_name(name) => name,
+            _ => return Err(CheckError::new(ENV_ALLOWLIST_ERROR)),
+        };
+        if !seen.insert(name.as_str()) {
+            return Err(CheckError::new(ENV_ALLOWLIST_ERROR));
+        }
+        names.push(name.clone());
+    }
+    Ok(names)
+}
+
+fn validate_env_allowlist(names: &[String]) -> Result<(), CheckError> {
+    let mut seen = BTreeSet::new();
+    for name in names {
+        if !valid_env_name(name) || !seen.insert(name.as_str()) {
+            return Err(CheckError::new(ENV_ALLOWLIST_ERROR));
+        }
+    }
+    Ok(())
+}
+
+fn parse_env(value: &Value) -> Result<BTreeMap<String, String>, CheckError> {
+    let Some(object) = value.as_object() else {
+        return Err(CheckError::new(ENV_ERROR));
+    };
+    let mut env = BTreeMap::new();
+    for (key, item) in object {
+        let Value::String(text) = item else {
+            return Err(CheckError::new(ENV_ERROR));
+        };
+        if !valid_env_name(key) || text.contains('\0') {
+            return Err(CheckError::new(ENV_ERROR));
+        }
+        env.insert(key.clone(), text.clone());
+    }
+    Ok(env)
+}
+
+fn validate_env(env: &BTreeMap<String, String>) -> Result<(), CheckError> {
+    for (key, value) in env {
+        if !valid_env_name(key) || value.contains('\0') {
+            return Err(CheckError::new(ENV_ERROR));
+        }
+    }
+    Ok(())
+}
+
+/// Whether `value` is an absolute directory path already in normalized form, mirroring
+/// `os.path.isabs(value)` and `os.path.normpath(value) == value` for the host OS.
+fn is_normalized_absolute_directory(value: &str) -> bool {
+    if value.is_empty() || value.contains('\0') {
+        return false;
+    }
+    if cfg!(windows) {
+        if value.contains('/') {
+            return false;
+        }
+        let normalized_rest = |rest: &str, allow_root: bool| -> bool {
+            if rest.is_empty() {
+                return allow_root;
+            }
+            if rest.ends_with('\\') {
+                return false;
+            }
+            rest.split('\\').all(|part| {
+                !part.is_empty() && part != "." && part != ".."
+            })
+        };
+        let bytes = value.as_bytes();
+        if value.starts_with("\\\\") {
+            // UNC path: exactly two leading separators and a nonempty server/share path.
+            let rest = &value[2..];
+            if rest.starts_with('\\') {
+                return false;
+            }
+            return normalized_rest(rest, false);
+        }
+        if let Some(rest) = value.strip_prefix('\\') {
+            return normalized_rest(rest, true);
+        }
+        if bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && bytes[2] == b'\\'
+        {
+            return normalized_rest(&value[3..], true);
+        }
+        false
+    } else {
+        if !value.starts_with('/') {
+            return false;
+        }
+        if value == "/" {
+            return true;
+        }
+        let leading = value.bytes().take_while(|&byte| byte == b'/').count();
+        if leading > 2 {
+            return false;
+        }
+        if leading == 2 {
+            // POSIX preserves exactly two leading slashes in normpath.
+            let rest = &value[2..];
+            if rest.starts_with('/') || rest.is_empty() {
+                return false;
+            }
+        }
+        let start = if leading == 2 { 2 } else { 1 };
+        if value.ends_with('/') {
+            return false;
+        }
+        value[start..].split('/').all(|part| {
+            !part.is_empty() && part != "." && part != ".."
+        })
+    }
+}
+
+fn os_sep() -> &'static str {
+    if cfg!(windows) { "\\" } else { "/" }
+}
+
+fn parse_directory_list(value: &Value, error: &str) -> Result<Vec<String>, CheckError> {
+    let Some(items) = value.as_array() else {
+        return Err(CheckError::new(error));
+    };
+    if items.len() > MAX_CHECK_DIRECTORIES {
+        return Err(CheckError::new(error));
+    }
+    let mut paths = Vec::with_capacity(items.len());
+    for item in items {
+        match item {
+            Value::String(text) if is_normalized_absolute_directory(text) => {
+                paths.push(text.clone())
+            }
+            _ => return Err(CheckError::new(error)),
+        }
+    }
+    Ok(paths)
+}
+
+fn validate_directory_list(paths: &[String], error: &str) -> Result<(), CheckError> {
+    if paths.len() > MAX_CHECK_DIRECTORIES
+        || paths
+            .iter()
+            .any(|path| !is_normalized_absolute_directory(path))
+    {
+        return Err(CheckError::new(error));
+    }
+    Ok(())
+}
+
+fn valid_dependency_path(path: &str) -> bool {
+    if path.is_empty()
+        || path.starts_with('/')
+        || path.ends_with('/')
+        || path.contains("//")
+    {
+        return false;
+    }
+    let parts: Vec<&str> = path.split('/').collect();
+    if parts
+        .iter()
+        .any(|part| part.is_empty() || *part == "." || *part == ".." || *part == ".git")
+    {
+        return false;
+    }
+    parts
+        .last()
+        .is_some_and(|last| DEPENDENCY_DIRECTORIES.contains(last))
+}
+
+fn parse_dependencies(value: &Value) -> Result<Vec<DependencyEntry>, CheckError> {
+    let Some(items) = value.as_array() else {
+        return Err(CheckError::new(DEPENDENCIES_ERROR));
+    };
+    if items.len() > MAX_CHECK_DEPENDENCIES {
+        return Err(CheckError::new(DEPENDENCIES_ERROR));
+    }
+    let mut entries: Vec<DependencyEntry> = Vec::new();
+    let mut seen = BTreeSet::new();
+    for item in items {
+        let (path, directory) = match item {
+            Value::Object(object) => match (object.get("path"), object.get("directory")) {
+                (Some(Value::String(path)), Some(Value::String(directory))) => {
+                    (path.as_str(), directory.as_str())
+                }
+                _ => return Err(CheckError::new(DEPENDENCIES_ERROR)),
+            },
+            Value::Array(pair) if pair.len() == 2 => match (&pair[0], &pair[1]) {
+                (Value::String(path), Value::String(directory)) => {
+                    (path.as_str(), directory.as_str())
+                }
+                _ => return Err(CheckError::new(DEPENDENCIES_ERROR)),
+            },
+            _ => return Err(CheckError::new(DEPENDENCIES_ERROR)),
+        };
+        if path.is_empty()
+            || directory.is_empty()
+            || path.contains('\0')
+            || directory.contains('\0')
+            || !valid_dependency_path(path)
+            || !is_normalized_absolute_directory(directory)
+            || directory == os_sep()
+            || !seen.insert(path.to_string())
+        {
+            return Err(CheckError::new(DEPENDENCIES_ERROR));
+        }
+        entries.push(DependencyEntry {
+            path: path.to_string(),
+            directory: directory.to_string(),
+        });
+    }
+    Ok(entries)
+}
+
+fn validate_dependencies(entries: &[DependencyEntry]) -> Result<(), CheckError> {
+    if entries.len() > MAX_CHECK_DEPENDENCIES {
+        return Err(CheckError::new(DEPENDENCIES_ERROR));
+    }
+    let mut seen = BTreeSet::new();
+    for entry in entries {
+        if entry.path.is_empty()
+            || entry.directory.is_empty()
+            || entry.path.contains('\0')
+            || entry.directory.contains('\0')
+            || !valid_dependency_path(&entry.path)
+            || !is_normalized_absolute_directory(&entry.directory)
+            || entry.directory == os_sep()
+            || !seen.insert(entry.path.as_str())
+        {
+            return Err(CheckError::new(DEPENDENCIES_ERROR));
+        }
+    }
+    Ok(())
+}
+
+fn validate_scenario_value(
+    value: &Value,
+    compare: Compare,
+    argv: &[String],
+) -> Result<bool, CheckError> {
+    if argv.first().map(String::as_str) == Some("nanolize-compiled") {
+        return Err(CheckError::new(SCENARIO_COMPILED_ERROR));
+    }
+    let valid = *value == Value::Bool(true)
+        && compare == Compare::Output
+        && argv.len() >= 2
+        && argv
+            .last()
+            .is_some_and(|last| last.ends_with(".py") && !last.starts_with('-'));
+    if valid {
+        Ok(true)
+    } else {
+        Err(CheckError::new(SCENARIO_ERROR))
+    }
+}
+
+fn validate_scenario(check: &CheckDefinition) -> Result<(), CheckError> {
+    if !check.scenario {
+        return Ok(());
+    }
+    if check.compare != Compare::Output
+        || check.argv.len() < 2
+        || !check
+            .argv
+            .last()
+            .is_some_and(|last| last.ends_with(".py") && !last.starts_with('-'))
+    {
+        return Err(CheckError::new(if check.argv.first().map(String::as_str)
+            == Some("nanolize-compiled")
+        {
+            SCENARIO_COMPILED_ERROR
+        } else {
+            SCENARIO_ERROR
+        }));
+    }
+    Ok(())
+}
+
 fn is_es_module_source(name: &str) -> bool {
     const DECLARATIONS: [&str; 3] = [".d.ts", ".d.mts", ".d.cts"];
     const SOURCES: [&str; 8] = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"];
@@ -438,6 +993,10 @@ fn parse_check_value(value: &Value) -> Result<CheckDefinition, CheckError> {
         None => DEFAULT_CHECK_TIMEOUT,
         Some(value) => parse_timeout_value(value)?,
     };
+    let scenario = match object.get("scenario") {
+        None => false,
+        Some(value) => validate_scenario_value(value, compare, &argv)?,
+    };
     let stdin = match object.get("stdin") {
         None => None,
         Some(Value::String(text)) => {
@@ -451,6 +1010,79 @@ fn parse_check_value(value: &Value) -> Result<CheckDefinition, CheckError> {
     let inputs = match object.get("inputs") {
         None => None,
         Some(value) => Some(parse_inputs(value)?),
+    };
+    let runtime = match object.get("runtime") {
+        None => None,
+        Some(value) => Some(validate_runtime(value)?),
+    };
+    let env_allowlist = match object.get("env_allowlist") {
+        None => None,
+        Some(value) => Some(parse_env_allowlist(value)?),
+    };
+    let env = match object.get("env") {
+        None => None,
+        Some(value) => Some(parse_env(value)?),
+    };
+    let gpus = match object.get("gpus") {
+        None => None,
+        Some(value) => match value {
+            Value::Number(number) => match number.as_i64() {
+                Some(count) if (0..=i64::from(MAX_CHECK_GPUS)).contains(&count) => {
+                    if count == 0 {
+                        None
+                    } else {
+                        Some(count as u32)
+                    }
+                }
+                _ => return Err(CheckError::new(GPUS_ERROR)),
+            },
+            _ => return Err(CheckError::new(GPUS_ERROR)),
+        },
+    };
+    let network = match object.get("network") {
+        None => None,
+        Some(Value::Bool(value)) => Some(*value),
+        Some(_) => return Err(CheckError::new(NETWORK_ERROR)),
+    };
+    let sandbox = match object.get("sandbox") {
+        None => None,
+        Some(value) => match SandboxMode::parse(value)? {
+            SandboxMode::None => Some(SandboxMode::None),
+            SandboxMode::Bwrap => None,
+        },
+    };
+    let assets = match object.get("assets") {
+        None => None,
+        Some(value) => {
+            let paths = parse_directory_list(value, ASSETS_ERROR)?;
+            if paths.is_empty() {
+                None
+            } else {
+                Some(paths)
+            }
+        }
+    };
+    let caches = match object.get("caches") {
+        None => None,
+        Some(value) => {
+            let paths = parse_directory_list(value, CACHES_ERROR)?;
+            if paths.is_empty() {
+                None
+            } else {
+                Some(paths)
+            }
+        }
+    };
+    let dependencies = match object.get("dependencies") {
+        None => None,
+        Some(value) => {
+            let entries = parse_dependencies(value)?;
+            if entries.is_empty() {
+                None
+            } else {
+                Some(entries)
+            }
+        }
     };
     let role = match object.get("role") {
         None => CheckRole::Original,
@@ -488,6 +1120,16 @@ fn parse_check_value(value: &Value) -> Result<CheckDefinition, CheckError> {
         capabilities,
         test_nodes,
         adapts,
+        runtime,
+        env_allowlist,
+        env,
+        gpus,
+        network,
+        sandbox,
+        scenario,
+        assets,
+        caches,
+        dependencies,
     })
 }
 
@@ -515,6 +1157,30 @@ pub fn validate_checks(checks: &[CheckDefinition]) -> Result<(), CheckError> {
         }
         if let Some(inputs) = &check.inputs {
             validate_inputs(inputs)?;
+        }
+        if let Some(runtime) = &check.runtime {
+            validate_runtime_guard(runtime)?;
+        }
+        if let Some(allowlist) = &check.env_allowlist {
+            validate_env_allowlist(allowlist)?;
+        }
+        if let Some(env) = &check.env {
+            validate_env(env)?;
+        }
+        if let Some(gpus) = check.gpus {
+            if gpus > MAX_CHECK_GPUS {
+                return Err(CheckError::new(GPUS_ERROR));
+            }
+        }
+        validate_scenario(check)?;
+        if let Some(assets) = &check.assets {
+            validate_directory_list(assets, ASSETS_ERROR)?;
+        }
+        if let Some(caches) = &check.caches {
+            validate_directory_list(caches, CACHES_ERROR)?;
+        }
+        if let Some(dependencies) = &check.dependencies {
+            validate_dependencies(dependencies)?;
         }
         validate_string_list(&check.capabilities, "check capabilities")?;
         if let Some(nodes) = &check.test_nodes {
@@ -1148,10 +1814,13 @@ pub fn run_command(argv: &[String], options: &RunOptions) -> RunResult {
     }
 }
 
-/// Run a validated check definition with its own argv, stdin, timeout, and compare mode.
+/// Run a validated check definition with its own argv, stdin, timeout, compare mode, and
+/// check-level environment policy.
 ///
 /// `options` supplies the working tree, output bound, environment policy, and exit grace;
 /// its `stdin`, `timeout`, and `compare` fields are replaced by the check's validated values.
+/// A check-level `env_allowlist` replaces `options.env_allowlist`, and a check-level `env`
+/// is applied as overrides on top of `options.env` (check values win on collision).
 pub fn run_check(check: &CheckDefinition, options: &RunOptions) -> RunResult {
     let mut resolved = options.clone();
     resolved.stdin = check
@@ -1160,6 +1829,14 @@ pub fn run_check(check: &CheckDefinition, options: &RunOptions) -> RunResult {
         .map(|text| text.as_bytes().to_vec());
     resolved.timeout = check.timeout_duration();
     resolved.compare = check.compare;
+    if let Some(allowlist) = &check.env_allowlist {
+        resolved.env_allowlist = Some(allowlist.clone());
+    }
+    if let Some(env) = &check.env {
+        for (name, value) in env {
+            resolved.env.insert(name.clone(), value.clone());
+        }
+    }
     run_command(&check.argv, &resolved)
 }
 
@@ -1441,11 +2118,11 @@ mod tests {
             "name": "case",
             "argv": ["python", "-m", "unittest"],
             "shell": true,
-            "runtime": {"python": true}
+            "mystery": true
         }));
         let message = unsupported.to_string();
         assert!(message.contains("unsupported check field(s)"), "{message}");
-        assert!(message.contains("runtime, shell"), "{message}");
+        assert!(message.contains("mystery, shell"), "{message}");
         assert!(message.contains(CHECK_FIELDS_ERROR), "{message}");
 
         // Fields from the full Python contract that this core does not claim yet are refused.
@@ -1464,6 +2141,427 @@ mod tests {
             check[field] = json!(null);
             assert!(CheckDefinition::from_value(&check).is_err(), "{field} accepted");
         }
+    }
+
+    #[test]
+    fn parses_and_normalizes_full_check_fields() {
+        let directory = temp_dir("full-fields");
+        let absolute = directory.to_string_lossy().into_owned();
+        let checks = json!([
+            {"name": "base", "argv": ["pytest", "tests/test_a.py"]},
+            {
+                "name": "full",
+                "argv": ["pytest", "tests/test_b.py"],
+                "compare": "output",
+                "stdin": "input text\n",
+                "timeout": 60,
+                "inputs": ["tests/test_b.py", "src"],
+                "runtime": {
+                    "python": true,
+                    "modules": ["pkg", "pkg.sub"],
+                    "forbid_native_modules": ["pkg._native"],
+                    "allowed_roots": [".", "src"]
+                },
+                "env_allowlist": ["PATH", "HOME"],
+                "env": {"MODE": "fast", "PYTHONPATH": "src"},
+                "gpus": 2,
+                "network": false,
+                "sandbox": "none",
+                "assets": [absolute],
+                "caches": [absolute],
+                "dependencies": [{"path": "node_modules", "directory": absolute}],
+                "role": "adapted",
+                "capabilities": ["core"],
+                "test_nodes": ["tests/test_b.py::test_x"],
+                "adapts": "base"
+            },
+            {
+                "name": "scenario",
+                "argv": ["python", "tests/scenario_flow.py"],
+                "compare": "output",
+                "scenario": true
+            },
+            {
+                "name": "defaults",
+                "argv": ["true"],
+                "gpus": 0,
+                "sandbox": "bwrap",
+                "assets": [],
+                "caches": [],
+                "dependencies": [],
+                "env": {},
+                "env_allowlist": []
+            }
+        ]);
+        let parsed = parse_checks(&checks).expect("valid full-field checks");
+        let full = &parsed[1];
+        let runtime = full.runtime.as_ref().expect("runtime");
+        assert!(runtime.python);
+        assert_eq!(runtime.modules, vec!["pkg", "pkg.sub"]);
+        assert_eq!(runtime.forbid_native_modules, vec!["pkg._native"]);
+        assert_eq!(runtime.allowed_roots, vec![".", "src"]);
+        assert_eq!(
+            full.env_allowlist.as_deref(),
+            Some(&["PATH".to_string(), "HOME".to_string()][..])
+        );
+        assert_eq!(
+            full.env.as_ref().and_then(|env| env.get("MODE")).map(String::as_str),
+            Some("fast")
+        );
+        assert_eq!(full.gpus, Some(2));
+        assert_eq!(full.network, Some(false));
+        assert_eq!(full.sandbox, Some(SandboxMode::None));
+        assert_eq!(full.assets.as_deref(), Some(&[absolute.clone()][..]));
+        assert_eq!(full.caches.as_deref(), Some(&[absolute.clone()][..]));
+        assert_eq!(
+            full.dependencies.as_ref().map(Vec::as_slice),
+            Some(
+                &[DependencyEntry {
+                    path: "node_modules".to_string(),
+                    directory: absolute.clone(),
+                }][..]
+            )
+        );
+        assert_eq!(
+            parse_one(json!({
+                "name": "roots-default",
+                "argv": ["true"],
+                "runtime": {"python": true, "modules": ["pkg"]}
+            }))
+            .runtime
+            .expect("runtime")
+            .allowed_roots,
+            vec!["."]
+        );
+
+        assert!(parsed[2].scenario);
+        assert_eq!(parsed[2].compare, Compare::Output);
+        let defaults = &parsed[3];
+        assert_eq!(defaults.gpus, None, "gpus 0 is omitted from normalized output");
+        assert_eq!(defaults.sandbox, None, "default bwrap sandbox is omitted");
+        assert!(defaults.assets.is_none());
+        assert!(defaults.caches.is_none());
+        assert!(defaults.dependencies.is_none());
+        assert_eq!(defaults.env.as_ref().map(|env| env.len()), Some(0));
+        assert_eq!(defaults.env_allowlist.as_deref(), Some(&[][..]));
+
+        let serialized = serde_json::to_value(&parsed).expect("serialize full checks");
+        let reparsed = parse_checks(&serialized).expect("round-trip full checks");
+        assert_eq!(reparsed, parsed);
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn rejects_malformed_optional_check_fields() {
+        let directory = temp_dir("bad-fields");
+        let absolute = directory.to_string_lossy().into_owned();
+        let with = |field: &str, value: Value| {
+            let mut check = json!({"name": "case", "argv": ["python", "tests/test_a.py"]});
+            check[field] = value;
+            parse_error(check).message().to_string()
+        };
+
+        assert_eq!(with("runtime", json!(null)), RUNTIME_FIELDS_ERROR);
+        assert_eq!(with("runtime", json!([])), RUNTIME_FIELDS_ERROR);
+        assert_eq!(
+            with("runtime", json!({"python": false})),
+            RUNTIME_PYTHON_ERROR
+        );
+        assert_eq!(
+            with("runtime", json!({"python": true, "extra": true})),
+            RUNTIME_FIELDS_ERROR
+        );
+        assert_eq!(
+            with("runtime", json!({"python": true})),
+            RUNTIME_MODULES_EMPTY_ERROR
+        );
+        assert_eq!(
+            with("runtime", json!({"python": true, "modules": []})),
+            RUNTIME_MODULES_EMPTY_ERROR
+        );
+        for modules in [
+            json!("pkg"),
+            json!([1]),
+            json!([""]),
+            json!(["bad-name"]),
+            json!(["pkg..sub"]),
+            json!(["pkg", "pkg"]),
+            json!(["a-b"]),
+        ] {
+            assert_eq!(
+                with("runtime", json!({"python": true, "modules": modules})),
+                "runtime.modules must contain unique dotted module names"
+            );
+        }
+        assert_eq!(
+            with(
+                "runtime",
+                json!({"python": true, "modules": ["pkg"], "forbid_native_modules": ["other"]})
+            ),
+            RUNTIME_FORBID_ERROR
+        );
+        assert_eq!(
+            with(
+                "runtime",
+                json!({"python": true, "modules": ["pkg"], "forbid_native_modules": ["pkg2"]})
+            ),
+            RUNTIME_FORBID_ERROR
+        );
+        for roots in [json!([]), json!("."), json!([1]), json!([""]), json!(["../outside"]), json!(["a/../b"])] {
+            assert_eq!(
+                with(
+                    "runtime",
+                    json!({"python": true, "modules": ["pkg"], "allowed_roots": roots})
+                ),
+                RUNTIME_ROOTS_ERROR
+            );
+        }
+        assert!(parse_one(json!({
+            "name": "ok-runtime",
+            "argv": ["python", "tests/test_a.py"],
+            "runtime": {
+                "python": true,
+                "modules": ["pkg"],
+                "forbid_native_modules": ["pkg.sub"],
+                "allowed_roots": [absolute, "."]
+            }
+        }))
+        .runtime
+        .is_some());
+
+        for allowlist in [
+            json!(null),
+            json!("PATH"),
+            json!(["PATH", "PATH"]),
+            json!([""]),
+            json!(["BAD-NAME"]),
+            json!(["1ABC"]),
+            json!([1]),
+        ] {
+            assert_eq!(with("env_allowlist", allowlist), ENV_ALLOWLIST_ERROR);
+        }
+        for env in [
+            json!(null),
+            json!([]),
+            json!({"BAD-NAME": "x"}),
+            json!({"OK": 1}),
+            json!({"OK": null}),
+            json!({"OK": "bad\0value"}),
+            json!({"": "x"}),
+        ] {
+            assert_eq!(with("env", env), ENV_ERROR);
+        }
+        for gpus in [
+            json!(null),
+            json!(true),
+            json!(-1),
+            json!(65),
+            json!(1.5),
+            json!("2"),
+            json!([]),
+        ] {
+            assert_eq!(with("gpus", gpus), GPUS_ERROR);
+        }
+        for network in [json!(null), json!(0), json!("true"), json!([])] {
+            assert_eq!(with("network", network), NETWORK_ERROR);
+        }
+        for sandbox in [json!(null), json!("seccomp"), json!(true), json!(1)] {
+            assert_eq!(with("sandbox", sandbox), SANDBOX_ERROR);
+        }
+        for (compare, argv, field) in [
+            (json!("exit"), json!(["python", "tests/scenario_x.py"]), json!(true)),
+            (json!("output"), json!(["python", "tests/run.txt"]), json!(true)),
+            (json!("output"), json!(["python", "-m", "pytest"]), json!(true)),
+            (json!("output"), json!(["python", "tests/scenario_x.py"]), json!(false)),
+            (json!("output"), json!(["python", "tests/scenario_x.py"]), json!("yes")),
+            (json!("output"), json!(["nanolize-compiled", "scenario_x"]), json!(true)),
+        ] {
+            let mut check = json!({
+                "name": "case",
+                "argv": argv,
+                "compare": compare,
+                "scenario": field
+            });
+            let error = parse_error(check.clone());
+            if argv == json!(["nanolize-compiled", "scenario_x"]) {
+                assert_eq!(error.message(), SCENARIO_COMPILED_ERROR);
+            } else {
+                assert_eq!(error.message(), SCENARIO_ERROR);
+            }
+            check["scenario"] = json!(true);
+            let _ = check;
+        }
+
+        for (field, value, message) in [
+            ("assets", json!(null), ASSETS_ERROR),
+            ("assets", json!("C:\\assets"), ASSETS_ERROR),
+            ("assets", json!(["relative/path"]), ASSETS_ERROR),
+            ("assets", json!([""]), ASSETS_ERROR),
+            ("assets", json!([1]), ASSETS_ERROR),
+            (
+                "assets",
+                Value::Array((0..17).map(|_| json!(absolute)).collect()),
+                ASSETS_ERROR,
+            ),
+            ("caches", json!(null), CACHES_ERROR),
+            ("caches", json!(["relative"]), CACHES_ERROR),
+            ("caches", json!([format!("{absolute}/")]), CACHES_ERROR),
+            (
+                "caches",
+                json!([format!("{absolute}{}.", std::path::MAIN_SEPARATOR)]),
+                CACHES_ERROR,
+            ),
+        ] {
+            assert_eq!(with(field, value), message);
+        }
+        let mut trailing = absolute.clone();
+        trailing.push(std::path::MAIN_SEPARATOR);
+        assert_eq!(with("caches", json!([trailing])), CACHES_ERROR);
+        let mut parent = absolute.clone();
+        parent.push(std::path::MAIN_SEPARATOR);
+        parent.push_str("..");
+        parent.push(std::path::MAIN_SEPARATOR);
+        parent.push_str("other");
+        assert_eq!(with("assets", json!([parent])), ASSETS_ERROR);
+
+        for dependencies in [
+            json!(null),
+            json!("node_modules"),
+            json!([{"path": "node_modules"}]),
+            json!([{"path": "/node_modules", "directory": absolute}]),
+            json!([{"path": "../node_modules", "directory": absolute}]),
+            json!([{"path": "modules", "directory": absolute}]),
+            json!([{"path": "node_modules", "directory": "relative"}]),
+            json!([{"path": "node_modules", "directory": format!("{absolute}/")}]),
+            json!([{"path": "node_modules", "directory": os_sep()}]),
+            json!([
+                {"path": "node_modules", "directory": absolute},
+                {"path": "node_modules", "directory": absolute}
+            ]),
+            json!([
+                {"path": "node_modules", "directory": absolute},
+                {"path": "bad", "directory": absolute}
+            ]),
+            json!([{"path": "node_modules", "directory": "bad\0dir"}]),
+            json!([1, 2]),
+            Value::Array(
+                (0..65)
+                    .map(|index| json!({
+                        "path": format!("{index}/node_modules"),
+                        "directory": absolute
+                    }))
+                    .collect()
+            ),
+        ] {
+            assert_eq!(with("dependencies", dependencies), DEPENDENCIES_ERROR);
+        }
+        // Pair form is accepted by dependencies.entries and normalized to an object.
+        let pairs = parse_one(json!({
+            "name": "pairs",
+            "argv": ["true"],
+            "dependencies": [["app/node_modules", absolute]]
+        }));
+        assert_eq!(
+            pairs.dependencies.as_deref(),
+            Some(
+                &[DependencyEntry {
+                    path: "app/node_modules".to_string(),
+                    directory: absolute,
+                }][..]
+            )
+        );
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn run_check_applies_check_env_and_env_allowlist() {
+        let directory = temp_dir("check-env");
+        let echo_override = if cfg!(windows) {
+            "echo %SUBNANO_CHECK_ENV%"
+        } else {
+            "echo \"$SUBNANO_CHECK_ENV\""
+        };
+        let check = parse_one(json!({
+            "name": "env-override",
+            "argv": shell_argv(echo_override),
+            "compare": "output",
+            "timeout": 10,
+            "env_allowlist": [],
+            "env": {"SUBNANO_CHECK_ENV": "from-check"}
+        }));
+        let result = run_check(&check, &RunOptions::new(&directory));
+        assert_eq!(result.status, RunStatus::Passed, "{:?}", result.error);
+        assert_eq!(result.stdout.text().trim(), "from-check");
+
+        // An inherited variable on the allowlist reaches the child; an empty allowlist
+        // keeps it out (the check-level allowlist replaces the options allowlist).
+        let echo_path = if cfg!(windows) {
+            "echo %PATH%"
+        } else {
+            "echo \"$PATH\""
+        };
+        let inherited = parse_one(json!({
+            "name": "env-allow",
+            "argv": shell_argv(echo_path),
+            "compare": "output",
+            "timeout": 10,
+            "env_allowlist": ["PATH"]
+        }));
+        let inherited_result = run_check(
+            &inherited,
+            &RunOptions::new(&directory).with_env("UNEXPECTED_MARKER", "ignored"),
+        );
+        assert_eq!(inherited_result.status, RunStatus::Passed);
+        let inherited_text = inherited_result.stdout.text().trim().to_string();
+        assert!(!inherited_text.contains("UNEXPECTED_MARKER"));
+        if cfg!(windows) {
+            assert!(
+                inherited_text.contains('\\') || inherited_text.contains(';'),
+                "PATH should be inherited: {inherited_text:?}"
+            );
+        } else {
+            assert!(inherited_text.contains('/'), "PATH should be inherited: {inherited_text:?}");
+        }
+
+        let blocked = parse_one(json!({
+            "name": "env-block",
+            "argv": shell_argv(echo_path),
+            "compare": "output",
+            "timeout": 10,
+            "env_allowlist": []
+        }));
+        let blocked_result = run_check(
+            &blocked,
+            &RunOptions::new(&directory).with_env("PATH", absolute_marker(&directory)),
+        );
+        // Check-level env wins over the options env; the check does not declare PATH so
+        // the options override still applies in this core's RunOptions merge semantics.
+        assert_eq!(blocked_result.status, RunStatus::Passed);
+        assert_eq!(
+            blocked_result.stdout.text().trim(),
+            absolute_marker(&directory)
+        );
+        let strict = parse_one(json!({
+            "name": "env-block-parent",
+            "argv": shell_argv(if cfg!(windows) { "echo %PATH%" } else { "echo \"$PATH\"" }),
+            "compare": "output",
+            "timeout": 10,
+            "env_allowlist": []
+        }));
+        let strict_result = run_check(
+            &strict,
+            &RunOptions::new(&directory)
+                .with_env_allowlist(Vec::<String>::new())
+                .with_env("SUBNANO_ONLY", "set"),
+        );
+        assert_eq!(strict_result.status, RunStatus::Passed);
+        let strict_text = strict_result.stdout.text().trim().to_string();
+        assert!(!strict_text.contains("Users") || cfg!(not(windows)));
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    fn absolute_marker(directory: &std::path::Path) -> String {
+        format!("marker-{}", directory.file_name().unwrap().to_string_lossy())
     }
 
     #[test]

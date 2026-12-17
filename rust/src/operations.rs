@@ -15,9 +15,18 @@
 //! "operations": catalog}` using canonical JSON (recursively sorted keys, compact separators,
 //! UTF-8) and SHA-256.
 
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
+use std::env;
+use std::fs;
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::path::{Component, Path, PathBuf};
+use std::sync::LazyLock;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Version of the operation identity/catalog record shape.
 pub const SCHEMA_VERSION: u32 = 1;
@@ -4711,6 +4720,3121 @@ fn operation_catalog_digest_for(catalog: &[Value]) -> String {
     document.insert("package_version".to_string(), json!(PACKAGE_VERSION));
     document.insert("operations".to_string(), Value::Array(catalog.to_vec()));
     sha256_hex(canonical_json(&Value::Object(document)).as_bytes())
+}
+
+// ---------------------------------------------------------------------------
+// Native read-only operation handlers
+// ---------------------------------------------------------------------------
+
+const MAX_PREVIEW_RECORD_BYTES: usize = 128 * 1024;
+const MAX_REVIEW_RECORD_BYTES: usize = 32 * 1024 * 1024;
+
+fn value_error(message: impl Into<String>) -> String {
+    format!("ValueError: {}", message.into())
+}
+
+fn os_error(message: impl Into<String>) -> String {
+    format!("OSError: {}", message.into())
+}
+
+fn truncate_chars(text: &str, limit: usize) -> String {
+    text.chars().take(limit).collect()
+}
+
+fn expand_user(value: &str) -> PathBuf {
+    if value == "~" {
+        if let Some(home) = env::var_os("HOME")
+            .or_else(|| env::var_os("USERPROFILE"))
+            .filter(|home| !home.is_empty())
+        {
+            return PathBuf::from(home);
+        }
+    } else if let Some(rest) = value.strip_prefix("~/").or_else(|| value.strip_prefix("~\\")) {
+        if let Some(home) = env::var_os("HOME")
+            .or_else(|| env::var_os("USERPROFILE"))
+            .filter(|home| !home.is_empty())
+        {
+            return PathBuf::from(home).join(rest);
+        }
+    }
+    PathBuf::from(value)
+}
+
+fn lexical_absolute(path: &Path) -> PathBuf {
+    let joined = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .join(path)
+    };
+    let mut cleaned = PathBuf::new();
+    for component in joined.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !cleaned.pop() {
+                    cleaned.push("..");
+                }
+            }
+            other => cleaned.push(other.as_os_str()),
+        }
+    }
+    if cleaned.as_os_str().is_empty() {
+        PathBuf::from(".")
+    } else {
+        cleaned
+    }
+}
+
+fn resolve_absolute(value: &str) -> PathBuf {
+    let expanded = expand_user(value);
+    let absolute = lexical_absolute(&expanded);
+    fs::canonicalize(&absolute).unwrap_or(absolute)
+}
+
+fn is_symlink(path: &Path) -> bool {
+    fs::symlink_metadata(path)
+        .map(|meta| meta.file_type().is_symlink())
+        .unwrap_or(false)
+}
+
+fn read_json_object_limited(path: &Path, limit: usize) -> Result<Map<String, Value>, String> {
+    if is_symlink(path) {
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.to_string_lossy().into_owned());
+        return Err(value_error(format!("{name} is a link")));
+    }
+    let meta = match fs::metadata(path) {
+        Ok(meta) => meta,
+        Err(error) => {
+            let name = path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path.to_string_lossy().into_owned());
+            return Err(format!("FileNotFoundError: {name}: {error}"));
+        }
+    };
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.to_string_lossy().into_owned());
+    if meta.len() as usize > limit {
+        return Err(value_error(format!(
+            "{name} exceeds its size bound ({} bytes; at most {limit} are read)",
+            meta.len()
+        )));
+    }
+    let bytes = fs::read(path).map_err(|error| os_error(error.to_string()))?;
+    let text = std::str::from_utf8(&bytes)
+        .map_err(|_| value_error(format!("{name} is not valid JSON")))?;
+    let value: Value = serde_json::from_str(text)
+        .map_err(|_| value_error(format!("{name} is not valid JSON")))?;
+    match value {
+        Value::Object(map) => Ok(map),
+        _ => Err(value_error(format!("{name} must hold a JSON object"))),
+    }
+}
+
+fn http_get_json(
+    port: u16,
+    path: &str,
+    header: Option<(&str, &str)>,
+    timeout: Duration,
+) -> Result<Value, String> {
+    if !path.starts_with('/') || path.contains(['\r', '\n']) {
+        return Err("invalid request path".to_string());
+    }
+    if let Some((name, value)) = header {
+        if name.contains(['\r', '\n', ':'])
+            || value.contains(['\r', '\n'])
+            || name.is_empty()
+        {
+            return Err("invalid request header".to_string());
+        }
+    }
+    let address = format!("127.0.0.1:{port}");
+    let mut stream = TcpStream::connect_timeout(
+        &address
+            .parse()
+            .map_err(|_| "invalid loopback address".to_string())?,
+        timeout,
+    )
+    .map_err(|error| error.to_string())?;
+    stream
+        .set_read_timeout(Some(timeout))
+        .map_err(|error| error.to_string())?;
+    stream
+        .set_write_timeout(Some(timeout))
+        .map_err(|error| error.to_string())?;
+    let mut request = format!("GET {path} HTTP/1.0\r\nHost: 127.0.0.1\r\n");
+    if let Some((name, value)) = header {
+        request.push_str(name);
+        request.push_str(": ");
+        request.push_str(value);
+        request.push_str("\r\n");
+    }
+    request.push_str("Connection: close\r\n\r\n");
+    stream
+        .write_all(request.as_bytes())
+        .map_err(|error| error.to_string())?;
+    let mut response = Vec::new();
+    let mut chunk = [0u8; 16384];
+    loop {
+        match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(count) => {
+                response.extend_from_slice(&chunk[..count]);
+                if response.len() > 2 * 1024 * 1024 {
+                    return Err("control response too large".to_string());
+                }
+            }
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    let split = response
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .ok_or_else(|| "invalid HTTP response".to_string())?;
+    let head = String::from_utf8_lossy(&response[..split]);
+    let mut lines = head.split("\r\n");
+    let status_line = lines.next().unwrap_or("");
+    let status = status_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|code| code.parse::<u16>().ok())
+        .ok_or_else(|| "invalid HTTP response".to_string())?;
+    if status != 200 {
+        return Err(format!("HTTP status {status}"));
+    }
+    let mut chunked = false;
+    let body_start = split + 4;
+    for line in lines {
+        if let Some((name, value)) = line.split_once(':') {
+            if name.eq_ignore_ascii_case("transfer-encoding")
+                && value.to_ascii_lowercase().contains("chunked")
+            {
+                chunked = true;
+            }
+        }
+    }
+    let body = if chunked {
+        let mut output = Vec::new();
+        let mut cursor = body_start;
+        loop {
+            let Some(line_end) = response[cursor..]
+                .windows(2)
+                .position(|window| window == b"\r\n")
+                .map(|offset| cursor + offset)
+            else {
+                return Err("invalid chunked response".to_string());
+            };
+            let size_text = String::from_utf8_lossy(&response[cursor..line_end]);
+            let size = usize::from_str_radix(size_text.split(';').next().unwrap_or("").trim(), 16)
+                .map_err(|_| "invalid chunked response".to_string())?;
+            cursor = line_end + 2;
+            if size == 0 {
+                break;
+            }
+            if cursor + size > response.len() {
+                return Err("truncated response".to_string());
+            }
+            output.extend_from_slice(&response[cursor..cursor + size]);
+            cursor += size;
+            if response.get(cursor..cursor + 2) == Some(b"\r\n") {
+                cursor += 2;
+            }
+        }
+        output
+    } else {
+        response[body_start..].to_vec()
+    };
+    serde_json::from_slice::<Value>(&body).map_err(|_| "invalid JSON response".to_string())
+}
+
+fn valid_hex_id(value: &str) -> bool {
+    value.len() == 32 && value.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn preview_receipt(state: &Map<String, Value>) -> Value {
+    let keys = [
+        "preview_id",
+        "status",
+        "provider",
+        "public_url",
+        "started_at",
+        "expires_at",
+        "ttl_seconds",
+        "error",
+    ];
+    let mut receipt = Map::new();
+    for key in keys {
+        if let Some(value) = state.get(key) {
+            receipt.insert(key.to_string(), value.clone());
+        }
+    }
+    Value::Object(receipt)
+}
+
+fn preview_state_root() -> Result<PathBuf, String> {
+    let base = match env::var_os("XDG_STATE_HOME") {
+        Some(value) if !value.is_empty() => expand_user(&value.to_string_lossy()),
+        _ => {
+            let home = env::var_os("HOME")
+                .or_else(|| env::var_os("USERPROFILE"))
+                .map(PathBuf::from)
+                .ok_or_else(|| value_error("Could not determine home directory"))?;
+            home.join(".local").join("state")
+        }
+    };
+    Ok(resolve_absolute(&base.to_string_lossy())
+        .join("nanolize")
+        .join("previews"))
+}
+
+fn preview_control(directory: &Path, action: &str) -> Result<Value, String> {
+    let config = read_json_object_limited(
+        &directory.join("config.json"),
+        MAX_PREVIEW_RECORD_BYTES,
+    )?;
+    let state = read_json_object_limited(&directory.join("state.json"), MAX_PREVIEW_RECORD_BYTES)?;
+    let token = config
+        .get("control_token")
+        .and_then(Value::as_str)
+        .ok_or_else(|| value_error("Preview state has no control token"))?;
+    let port = match state.get("control_port") {
+        Some(Value::Number(number)) => number
+            .as_u64()
+            .filter(|value| (1..=65535).contains(value))
+            .map(|value| value as u16),
+        _ => None,
+    };
+    let Some(port) = port else {
+        return Err(value_error("Preview worker has not opened its control endpoint"));
+    };
+    let result = http_get_json(
+        port,
+        &format!("/{action}"),
+        Some(("X-nanolize-Control", token)),
+        Duration::from_secs(2),
+    )?;
+    let result_object = result
+        .as_object()
+        .ok_or_else(|| value_error("Invalid preview control response"))?;
+    let expected = directory
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if result_object.get("preview_id").and_then(Value::as_str) != Some(expected.as_str()) {
+        return Err(value_error("Control endpoint does not match this preview"));
+    }
+    Ok(result)
+}
+
+/// Native port of `public_preview.capability_preview_status`: read a preview receipt without
+/// exposing its control token, updating an unavailable live preview safely.
+pub fn capability_preview_status(preview_id: &str) -> Result<Value, String> {
+    if !valid_hex_id(preview_id) {
+        return Err(value_error(
+            "preview_id must be a 32-character preview identifier",
+        ));
+    }
+    let directory = preview_state_root()?.join(preview_id);
+    if is_symlink(&directory) {
+        return Err(value_error("Preview state cannot be a symbolic link"));
+    }
+    let mut state = read_json_object_limited(&directory.join("state.json"), MAX_PREVIEW_RECORD_BYTES)?;
+    let status = state
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    if matches!(status.as_str(), "expired" | "stopped" | "failed") {
+        return Ok(preview_receipt(&state));
+    }
+    match preview_control(&directory, "status") {
+        Ok(result) => {
+            let receipt = result
+                .as_object()
+                .map(preview_receipt)
+                .unwrap_or_else(|| preview_receipt(&state));
+            Ok(receipt)
+        }
+        Err(_) => {
+            state.insert("status".to_string(), json!("unavailable"));
+            Ok(preview_receipt(&state))
+        }
+    }
+}
+
+fn review_directory(state_root: &str, review_id: &str) -> Result<PathBuf, String> {
+    if !valid_hex_id(review_id) {
+        return Err(value_error(
+            "review_id must be a 32-character review identifier",
+        ));
+    }
+    Ok(resolve_absolute(state_root)
+        .join("reviews")
+        .join(review_id))
+}
+
+fn safe_review_receipt(receipt: &Map<String, Value>, page_key: Option<&str>) -> Value {
+    let keys = [
+        "review_id",
+        "status",
+        "url",
+        "api_only",
+        "state_root",
+        "public",
+        "provider",
+        "expires_at",
+        "lifetime",
+        "public_max_jobs",
+        "unattended",
+        "error",
+    ];
+    let mut shown = Map::new();
+    for key in keys {
+        if let Some(value) = receipt.get(key) {
+            shown.insert(key.to_string(), value.clone());
+        }
+    }
+    if let Some(key) = page_key.filter(|key| !key.is_empty()) {
+        let api_only = shown
+            .get("api_only")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if !api_only {
+            let url = shown
+                .get("url")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            if is_loopback_url(&url) {
+                shown.insert("url".to_string(), json!(format!("{url}/?key={key}")));
+            }
+        }
+    }
+    Value::Object(shown)
+}
+
+fn parse_loopback_port(url: &str) -> Option<u16> {
+    let rest = url.strip_prefix("http://127.0.0.1:")?;
+    if rest.is_empty() || rest.len() > 5 || !rest.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let port: u32 = rest.parse().ok()?;
+    if (1..=65535).contains(&port) {
+        Some(port as u16)
+    } else {
+        None
+    }
+}
+
+fn is_loopback_url(url: &str) -> bool {
+    // LOCAL_URL also accepts port 0 syntactically (1-5 digits); keep the regex shape for
+    // receipt filtering while connecting only to valid ports.
+    let Some(rest) = url.strip_prefix("http://127.0.0.1:") else {
+        return false;
+    };
+    !rest.is_empty() && rest.len() <= 5 && rest.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+/// Native port of `execution_server.execution_review_status`: inspect a detached local
+/// review's state and loopback control channel without leaking its control token.
+pub fn execution_review_status(state_root: &str, review_id: &str) -> Result<Value, String> {
+    let directory = review_directory(state_root, review_id)?;
+    let mut receipt = read_json_object_limited(
+        &directory.join("receipt.json"),
+        MAX_REVIEW_RECORD_BYTES,
+    )?;
+    let control = read_json_object_limited(
+        &directory.join("control.json"),
+        MAX_REVIEW_RECORD_BYTES,
+    )?;
+    let token = control
+        .get("token")
+        .and_then(Value::as_str)
+        .ok_or_else(|| value_error("Invalid local review control record"))?;
+    let page_key = control
+        .get("page_key")
+        .and_then(Value::as_str)
+        .filter(|key| !key.is_empty())
+        .map(str::to_string);
+    let local_url = receipt
+        .get("local_url")
+        .or_else(|| receipt.get("url"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if !is_loopback_url(local_url) {
+        return Err(value_error("Invalid local review receipt"));
+    }
+    let status_from_service = parse_loopback_port(local_url)
+        .and_then(|port| {
+            http_get_json(
+                port,
+                "/_control/status",
+                Some(("Authorization", &format!("Bearer {token}"))),
+                Duration::from_secs(3),
+            )
+            .ok()
+        })
+        .and_then(|value| {
+            value
+                .get("status")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        });
+    if let Some(status) = status_from_service {
+        receipt.insert("status".to_string(), json!(status));
+    } else {
+        let current = receipt
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let public = receipt
+            .get("public")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if !(matches!(current.as_str(), "failed" | "stopped") && public) {
+            receipt.insert("status".to_string(), json!("unavailable"));
+        }
+    }
+    Ok(safe_review_receipt(&receipt, page_key.as_deref()))
+}
+
+// ---- propose_test_environment (native static requirement proposal) ----
+
+const PROPOSAL_MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
+const PROPOSAL_MAX_LISTED_FILES: usize = 200_000;
+const PROPOSAL_MAX_ECOSYSTEMS: usize = 20;
+const PROPOSAL_MANIFEST_DEPTH: usize = 2;
+
+const PROPOSAL_TEST_GROUPS: [&str; 9] = [
+    "test",
+    "tests",
+    "testing",
+    "dev",
+    "develop",
+    "development",
+    "check",
+    "checks",
+    "ci",
+];
+const PROPOSAL_NOT_PACKAGES: [&str; 15] = [
+    "test",
+    "tests",
+    "testing",
+    "doc",
+    "docs",
+    "example",
+    "examples",
+    "benchmark",
+    "benchmarks",
+    "script",
+    "scripts",
+    "build",
+    "dist",
+    "tools",
+    "src",
+];
+const PROPOSAL_REQUIREMENT_FILES: [&str; 12] = [
+    "requirements-test.txt",
+    "requirements_test.txt",
+    "test-requirements.txt",
+    "test_requirements.txt",
+    "requirements-dev.txt",
+    "requirements_dev.txt",
+    "dev-requirements.txt",
+    "requirements/test.txt",
+    "requirements/tests.txt",
+    "requirements/dev.txt",
+    "tests/requirements.txt",
+    "requirements.txt",
+];
+const PROPOSAL_NODE_LOCKS: [(&str, &str); 6] = [
+    ("pnpm", "pnpm-lock.yaml"),
+    ("yarn", "yarn.lock"),
+    ("npm", "package-lock.json"),
+    ("npm", "npm-shrinkwrap.json"),
+    ("bun", "bun.lockb"),
+    ("bun", "bun.lock"),
+];
+const PROPOSAL_NODE_VERSION_FILES: [&str; 2] = [".nvmrc", ".node-version"];
+const PROPOSAL_SOURCE_SUFFIXES: [&str; 26] = [
+    ".cu", ".cuh", ".cc", ".cxx", ".hxx", ".css", ".bash", ".py", ".pyi", ".js", ".jsx", ".ts",
+    ".tsx", ".mjs", ".cjs", ".go", ".rs", ".c", ".h", ".cpp", ".hpp", ".java", ".kt", ".rb",
+    ".sh", ".metal",
+];
+const PROPOSAL_TEST_DIRECTORIES: [&str; 7] = [
+    "test",
+    "tests",
+    "tests-unit",
+    "fixtures",
+    "__tests__",
+    "testdata",
+    "spec",
+];
+const PROPOSAL_SKIP_DIRS: [&str; 23] = [
+    ".git",
+    ".nanolize",
+    ".lma",
+    "graphify-out",
+    ".codegraph",
+    ".ua",
+    ".understand-anything",
+    ".venv",
+    "venv",
+    "env",
+    "node_modules",
+    "__pycache__",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    "dist",
+    "build",
+    "vendor",
+    ".next",
+    ".tox",
+    ".nox",
+    "site-packages",
+    "target",
+];
+const PROPOSAL_NODE_NOT_SUPPORTED: [&str; 4] = [
+    "a package that needs its install script (a native add-on): no lifecycle script runs, the receipt names it",
+    "a private registry, and a project's .npmrc beyond legacy-peer-deps",
+    "a package.json that is not at the repository's root",
+    "yarn's Plug'n'Play, bun, and Windows",
+];
+const PROPOSAL_PREPARE_PYTHON: &str = "Review suggested_requirements: keep what the project needs to run (runtime_dependencies, and of other_groups and conditional_dependencies what the selected features import, such as a GPU build) and the test tools; drop coverage upload tools and notebook validators. Then call prepare_test_environment with explicit authorization, and add what a trial of the checks shows to be missing with mode=\"add\".";
+const PROPOSAL_NOTHING_TO_PREPARE: &str = "Nothing to prepare: the project holds no Python source and no Node project at its root, so prepare_test_environment makes no environment for it. Its checks are the ones the host declares in the manifest, run with the project's own toolchain, with a preparation recipe that installs what they need (notes).";
+const PROPOSAL_PREPARE_NODE: &str = "Call prepare_test_environment with ecosystem=\"node\", an output_dir of its own and explicit authorization: it makes a Node that satisfies the project and installs the lock file once (node.environment says from what). Nothing is reviewed or added for it: what it holds is what the lock file names. Its receipt holds the checks for the manifest (capability_manifest), and node.installation the steps that install the package.";
+const PROPOSAL_GIT_DEPENDENCIES: &str = " The project fetches a dependency from Git (node.environment.git_dependencies): the call also needs git_dependencies=true, which lets such a package run its own prepare script.";
+const PROPOSAL_NODE_REFUSED: &str = "No environment can be prepared: the project holds no Python source, and no Node environment can be made from the Node project at its root (node.refused says why). Until that is resolved its checks are the ones the host declares in the manifest, with a preparation recipe that installs what they need.";
+const PROPOSAL_ALSO_NODE: &str = " The Node project at the root gets an environment of its own beside that one: call prepare_test_environment once more with ecosystem=\"node\" and another output_dir (node.environment says from what it is made).";
+
+static PROPOSAL_NAME_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^([A-Za-z0-9][A-Za-z0-9._-]*)").unwrap());
+static PROPOSAL_REQUIREMENT_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^[A-Za-z0-9][A-Za-z0-9._-]*(\[[A-Za-z0-9._,\s-]*\])?\s*(\(?\s*(===|==|!=|~=|<=|>=|<|>)[^;@]*\)?)?\s*(@\s*(git\+https|git\+ssh|https)://\S+)?\s*(;.+)?\z").unwrap()
+});
+static PROPOSAL_URL_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(git\+https|git\+ssh|https)://[^\s;]+\z").unwrap());
+static TOX_FACTOR_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^([A-Za-z0-9_.,{}!-]+):\s*(.+)\z").unwrap());
+static TOX_REFERENCE_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\{\[([^\]]+)\]([A-Za-z0-9_]+)\}\z").unwrap());
+static PACKAGE_MANAGER_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(npm|pnpm|yarn|bun)@(\d+)[0-9A-Za-z.+_-]*\z").unwrap()
+});
+
+fn proposal_now_utc() -> String {
+    let seconds = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs() as i64)
+        .unwrap_or(0);
+    let days = seconds.div_euclid(86_400);
+    let day_seconds = seconds.rem_euclid(86_400);
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let mut year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = mp + if mp < 10 { 3 } else { -9 };
+    if month <= 2 {
+        year += 1;
+    }
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}+00:00",
+        day_seconds / 3_600,
+        (day_seconds % 3_600) / 60,
+        day_seconds % 60
+    )
+}
+
+fn proposal_normalize(name: &str) -> String {
+    let lowered = name.to_lowercase();
+    let mut out = String::new();
+    let mut dash = false;
+    for character in lowered.chars() {
+        if matches!(character, '-' | '_' | '.') {
+            if !dash {
+                out.push('-');
+                dash = true;
+            }
+        } else {
+            out.push(character);
+            dash = false;
+        }
+    }
+    out
+}
+
+fn read_text_bounded(path: &Path) -> Result<Option<String>, String> {
+    if is_symlink(path) {
+        return Ok(None);
+    }
+    let meta = match fs::metadata(path) {
+        Ok(meta) => meta,
+        Err(_) => return Ok(None),
+    };
+    if !meta.is_file() {
+        return Ok(None);
+    }
+    if meta.len() > PROPOSAL_MAX_FILE_BYTES {
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        return Err(format!(
+            "{name} exceeds the {PROPOSAL_MAX_FILE_BYTES} byte limit"
+        ));
+    }
+    let bytes = fs::read(path).map_err(|error| error.to_string())?;
+    Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
+}
+
+fn inside_root(root: &Path, candidate: &Path) -> bool {
+    let root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    match fs::canonicalize(candidate) {
+        Ok(resolved) => resolved.starts_with(&root),
+        Err(_) => false,
+    }
+}
+
+struct ProposalCollector {
+    root: PathBuf,
+    sources: Vec<String>,
+    notes: Vec<String>,
+    test: Vec<(String, Vec<String>)>,
+    conditional: Vec<Value>,
+    other_groups: Map<String, Value>,
+    commands: Vec<Value>,
+}
+
+impl ProposalCollector {
+    fn new(root: &Path) -> Self {
+        Self {
+            root: root.to_path_buf(),
+            sources: Vec::new(),
+            notes: Vec::new(),
+            test: Vec::new(),
+            conditional: Vec::new(),
+            other_groups: Map::new(),
+            commands: Vec::new(),
+        }
+    }
+
+    fn source(&mut self, path: &Path) -> String {
+        let name = path
+            .strip_prefix(&self.root)
+            .map(|relative| relative.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_else(|_| path.to_string_lossy().replace('\\', "/"));
+        if !self.sources.contains(&name) {
+            self.sources.push(name.clone());
+        }
+        name
+    }
+
+    fn add_test(&mut self, requirement: &str, source: &str) {
+        if let Some((_, sources)) = self
+            .test
+            .iter_mut()
+            .find(|(existing, _)| existing == requirement)
+        {
+            if !sources.iter().any(|existing| existing == source) {
+                sources.push(source.to_string());
+            }
+        } else {
+            self.test
+                .push((requirement.to_string(), vec![source.to_string()]));
+        }
+    }
+}
+
+fn proposal_requirement_lines(
+    collector: &mut ProposalCollector,
+    path: &Path,
+    seen: &mut BTreeSet<PathBuf>,
+    depth: usize,
+) -> Result<Vec<(String, String)>, String> {
+    let text = read_text_bounded(path)?;
+    let Some(text) = text else {
+        return Ok(Vec::new());
+    };
+    if depth > 5 || seen.contains(path) {
+        return Ok(Vec::new());
+    }
+    seen.insert(path.to_path_buf());
+    let source = collector.source(path);
+    let mut values = Vec::new();
+    for raw in text.lines() {
+        let line = raw
+            .split_once(" #")
+            .map(|(before, _)| before)
+            .unwrap_or(raw)
+            .trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if line.starts_with("-r ")
+            || line.starts_with("--requirement ")
+            || line.starts_with("-r\t")
+        {
+            let target_text = line.split_once(char::is_whitespace).map(|(_, rest)| rest.trim());
+            if let (Some(target_text), Some(parent)) = (target_text, path.parent()) {
+                let target = parent.join(target_text);
+                if inside_root(&collector.root, &target) {
+                    values.extend(proposal_requirement_lines(
+                        collector,
+                        &target,
+                        seen,
+                        depth + 1,
+                    )?);
+                }
+            }
+            continue;
+        }
+        if line.starts_with('-') {
+            collector.notes.push(format!(
+                "{source}: option line not used: {}",
+                truncate_chars(line, 80)
+            ));
+            continue;
+        }
+        values.push((line.to_string(), source.clone()));
+    }
+    Ok(values)
+}
+
+#[derive(Default)]
+struct ProposalIni {
+    sections: Vec<(String, Vec<(String, String)>)>,
+}
+
+impl ProposalIni {
+    fn section_exists(&self, name: &str) -> bool {
+        self.sections.iter().any(|(section, _)| section == name)
+    }
+
+    fn option(&self, section: &str, key: &str) -> Option<&str> {
+        let lower = key.to_ascii_lowercase();
+        let (_, options) = self.sections.iter().find(|(name, _)| name == section)?;
+        options
+            .iter()
+            .rev()
+            .find(|(existing, _)| *existing == lower)
+            .map(|(_, value)| value.as_str())
+    }
+
+    fn items(&self, section: &str) -> Vec<(String, String)> {
+        let Some((_, options)) = self.sections.iter().find(|(name, _)| name == section) else {
+            return Vec::new();
+        };
+        let mut result: Vec<(String, String)> = Vec::new();
+        for (key, value) in options {
+            if let Some((_, existing)) = result.iter_mut().find(|(name, _)| name == key) {
+                *existing = value.clone();
+            } else {
+                result.push((key.clone(), value.clone()));
+            }
+        }
+        result
+    }
+}
+
+fn parse_proposal_ini(text: &str) -> Result<ProposalIni, String> {
+    let mut ini = ProposalIni::default();
+    let mut section_index: Option<usize> = None;
+    let mut option_index: Option<(usize, usize)> = None;
+    for raw in text.lines() {
+        let line = raw.trim_end();
+        let stripped = line.trim_start();
+        if stripped.is_empty() {
+            continue;
+        }
+        if stripped.starts_with('#') || stripped.starts_with(';') {
+            continue;
+        }
+        if line.starts_with(' ') || line.starts_with('\t') {
+            if let Some((section, option)) = option_index {
+                if let Some((_, options)) = ini.sections.get_mut(section) {
+                    if let Some((_, value)) = options.get_mut(option) {
+                        if !value.is_empty() {
+                            value.push('\n');
+                        }
+                        value.push_str(stripped);
+                    }
+                }
+                continue;
+            }
+        }
+        if stripped.starts_with('[') {
+            let Some(end) = stripped.find(']') else {
+                return Err("missing section header".to_string());
+            };
+            let name = stripped[1..end].trim().to_string();
+            let index = if let Some(index) = ini
+                .sections
+                .iter()
+                .position(|(existing, _)| *existing == name)
+            {
+                index
+            } else {
+                ini.sections.push((name, Vec::new()));
+                ini.sections.len() - 1
+            };
+            section_index = Some(index);
+            option_index = None;
+            continue;
+        }
+        let Some(section) = section_index else {
+            return Err("missing section header".to_string());
+        };
+        let Some(delimiter) = stripped.find(['=', ':']) else {
+            return Err("missing option delimiter".to_string());
+        };
+        let key = stripped[..delimiter].trim().to_ascii_lowercase();
+        let value = stripped[delimiter + 1..].trim().to_string();
+        let (_, options) = &mut ini.sections[section];
+        options.push((key, value));
+        option_index = Some((section, options.len() - 1));
+    }
+    Ok(ini)
+}
+
+fn tox_section_values(ini: &ProposalIni, section: &str, key: &str, depth: usize) -> Vec<String> {
+    if depth > 5 {
+        return Vec::new();
+    }
+    let Some(value) = ini.option(section, key) else {
+        return Vec::new();
+    };
+    let mut lines = Vec::new();
+    for raw in value.lines() {
+        let line = raw.trim();
+        if let Some(captures) = TOX_REFERENCE_RE.captures(line) {
+            lines.extend(tox_section_values(
+                ini,
+                &captures[1],
+                &captures[2],
+                depth + 1,
+            ));
+        } else if !line.is_empty() && !line.starts_with('#') {
+            lines.push(line.to_string());
+        }
+    }
+    lines
+}
+
+fn read_proposal_tox(collector: &mut ProposalCollector, text: &str, source: &str) {
+    let ini = match parse_proposal_ini(text) {
+        Ok(ini) => ini,
+        Err(_) => {
+            collector.notes.push(format!(
+                "{source}: tox configuration not parsed (Error)"
+            ));
+            return;
+        }
+    };
+    if !ini.section_exists("testenv") {
+        return;
+    }
+    for line in tox_section_values(&ini, "testenv", "deps", 0) {
+        if let Some(captures) = TOX_FACTOR_RE.captures(&line) {
+            if !(line.starts_with("git+") || line.starts_with("http")) {
+                collector.conditional.push(json!({
+                    "requirement": captures[2].trim(),
+                    "condition": &captures[1],
+                    "source": source,
+                }));
+            } else {
+                collector.add_test(&line, &format!("{source} [testenv] deps"));
+            }
+        } else if let Some(rest) = line.strip_prefix("-r") {
+            let target = collector.root.join(rest.trim());
+            if inside_root(&collector.root, &target) {
+                let mut seen = BTreeSet::new();
+                if let Ok(values) =
+                    proposal_requirement_lines(collector, &target, &mut seen, 0)
+                {
+                    for (requirement, origin) in values {
+                        collector.add_test(&requirement, &origin);
+                    }
+                }
+            }
+        } else if line.starts_with('-') || line.starts_with('{') {
+            collector.notes.push(format!(
+                "{source}: tox deps line not used: {}",
+                truncate_chars(&line, 80)
+            ));
+        } else {
+            collector.add_test(&line, &format!("{source} [testenv] deps"));
+        }
+    }
+    for line in tox_section_values(&ini, "testenv", "commands", 0) {
+        collector.commands.push(json!({
+            "source": format!("{source} [testenv] commands"),
+            "command": truncate_chars(&line, 300),
+        }));
+    }
+}
+
+fn dependency_group_values(
+    groups: &toml::value::Table,
+    name: &str,
+    depth: usize,
+) -> Vec<String> {
+    let mut values = Vec::new();
+    if depth >= 5 {
+        return values;
+    }
+    let Some(items) = groups.get(name).and_then(toml::Value::as_array) else {
+        return values;
+    };
+    for item in items {
+        if let Some(text) = item.as_str() {
+            values.push(text.to_string());
+        } else if let Some(table) = item.as_table() {
+            if let Some(included) = table.get("include-group").and_then(toml::Value::as_str) {
+                values.extend(dependency_group_values(groups, included, depth + 1));
+            }
+        }
+    }
+    values
+}
+
+fn top_level_modules(root: &Path, project_name: Option<&str>) -> Vec<String> {
+    let mut names = BTreeSet::new();
+    for base in [root.to_path_buf(), root.join("src")] {
+        let Ok(entries) = fs::read_dir(&base) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !fs::metadata(&path).map(|meta| meta.is_dir()).unwrap_or(false) {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let identifier = is_identifier(&name);
+            if identifier
+                && path.join("__init__.py").is_file()
+                && !PROPOSAL_NOT_PACKAGES.contains(&name.to_lowercase().as_str())
+            {
+                names.insert(name);
+            }
+        }
+    }
+    if let Some(project_name) = project_name {
+        let candidate = proposal_normalize(project_name).replace('-', "_");
+        if is_identifier(&candidate) && (names.is_empty() || names.contains(&candidate)) {
+            names.insert(candidate);
+        }
+    }
+    names.into_iter().collect()
+}
+
+fn is_identifier(name: &str) -> bool {
+    let mut chars = name.chars();
+    match chars.next() {
+        Some(first) if first.is_alphabetic() || first == '_' => {
+            chars.all(|character| character.is_alphanumeric() || character == '_')
+        }
+        _ => false,
+    }
+}
+
+fn proposal_skip_dir(name: &str) -> bool {
+    PROPOSAL_SKIP_DIRS.contains(&name)
+        || name == ".nanolize"
+        || name == ".lma"
+        || name.starts_with(".nanolize-")
+}
+
+fn walk_proposal_files(root: &Path, directory: &Path, names: &mut Vec<String>) {
+    if names.len() > PROPOSAL_MAX_LISTED_FILES {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(directory) else {
+        return;
+    };
+    let mut rows: Vec<_> = entries.flatten().collect();
+    rows.sort_by_key(|entry| entry.file_name());
+    for entry in rows {
+        if names.len() > PROPOSAL_MAX_LISTED_FILES {
+            break;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let path = entry.path();
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_dir() {
+            if !proposal_skip_dir(&name) {
+                walk_proposal_files(root, &path, names);
+            }
+        } else if file_type.is_file()
+            || (file_type.is_symlink()
+                && fs::metadata(&path).map(|meta| meta.is_file()).unwrap_or(false))
+        {
+            if let Ok(relative) = path.strip_prefix(root) {
+                let relative = relative.to_string_lossy().replace('\\', "/");
+                if !relative.split('/').any(proposal_skip_dir) {
+                    names.push(relative);
+                }
+            }
+        }
+    }
+}
+
+fn proposal_held_files(root: &Path) -> Vec<String> {
+    let mut names = Vec::new();
+    walk_proposal_files(root, root, &mut names);
+    names.truncate(PROPOSAL_MAX_LISTED_FILES);
+    names
+}
+
+fn path_suffix_lower(path: &str) -> String {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    match name.rfind('.') {
+        Some(index) if index > 0 => name[index..].to_ascii_lowercase(),
+        _ => String::new(),
+    }
+}
+
+fn in_test_directory(path: &str) -> bool {
+    path.split('/')
+        .any(|part| PROPOSAL_TEST_DIRECTORIES.contains(&part.to_lowercase().as_str()))
+}
+
+fn proposal_languages(names: &[String], declared: bool) -> Value {
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    for name in names {
+        let suffix = path_suffix_lower(name);
+        if PROPOSAL_SOURCE_SUFFIXES.contains(&suffix.as_str()) {
+            *counts.entry(suffix).or_default() += 1;
+        }
+    }
+    let python: usize = counts
+        .iter()
+        .filter(|(suffix, _)| suffix.as_str() == ".py" || suffix.as_str() == ".pyi")
+        .map(|(_, count)| *count)
+        .sum();
+    let other: usize = counts.values().sum::<usize>() - python;
+    let mut sorted: Vec<(String, usize)> = counts.into_iter().collect();
+    sorted.sort_by(|(left_suffix, left_count), (right_suffix, right_count)| {
+        right_count
+            .cmp(left_count)
+            .then_with(|| left_suffix.cmp(right_suffix))
+    });
+    let mut by_suffix = Map::new();
+    for (suffix, count) in sorted.into_iter().take(8) {
+        by_suffix.insert(suffix, json!(count));
+    }
+    json!({
+        "python_project": python > 0 && (declared || python >= other),
+        "python_source_files": python,
+        "other_source_files": other,
+        "by_suffix": Value::Object(by_suffix),
+    })
+}
+
+fn manifest_ecosystem(name: &str) -> Option<&'static str> {
+    match name {
+        "package.json" => Some("node"),
+        "Cargo.toml" => Some("rust"),
+        "go.mod" => Some("go"),
+        "pom.xml" | "build.gradle" | "build.gradle.kts" => Some("java"),
+        "CMakeLists.txt" => Some("cmake"),
+        _ => None,
+    }
+}
+
+fn node_project(root: &Path, manifest: &str, workspace: Option<&Map<String, Value>>) -> Map<String, Value> {
+    let directory = root
+        .join(manifest)
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| root.to_path_buf());
+    let mut problems: Vec<String> = Vec::new();
+    let mut data = Map::new();
+    match read_text_bounded(&root.join(manifest)) {
+        Err(error) => {
+            let reason = if error.to_ascii_lowercase().contains("limit") {
+                truncate_chars(&error, 120)
+            } else {
+                "it does not parse as JSON".to_string()
+            };
+            problems.push(format!("{manifest} was not read: {reason}"));
+        }
+        Ok(Some(text)) => match serde_json::from_str::<Value>(&text) {
+            Ok(Value::Object(object)) => data = object,
+            Ok(_) => {}
+            Err(_) => problems.push(format!("{manifest} was not read: it does not parse as JSON")),
+        },
+        Ok(None) => {}
+    }
+    let scripts = data.get("scripts").and_then(Value::as_object);
+    let engines = data.get("engines").and_then(Value::as_object);
+    let is_file = |name: &str| directory.join(name).is_file();
+    let locks: Vec<(&'static str, &'static str)> = PROPOSAL_NODE_LOCKS
+        .iter()
+        .copied()
+        .filter(|(_, name)| is_file(name))
+        .collect();
+    let declared = data
+        .get("packageManager")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty());
+    let named = declared.and_then(|value| {
+        PACKAGE_MANAGER_RE.captures(value).and_then(|captures| {
+            Some((
+                captures[1].to_string(),
+                captures[2].parse::<u32>().ok()?,
+            ))
+        })
+    });
+    let mut tools: Vec<&str> = locks.iter().map(|(tool, _)| *tool).collect();
+    tools.sort_unstable();
+    tools.dedup();
+    let mut manager: Option<String> = named
+        .as_ref()
+        .map(|(manager, _)| manager.clone())
+        .or_else(|| if tools.len() == 1 { Some(tools[0].to_string()) } else { None });
+    if let Some(declared) = declared {
+        if named.is_none() {
+            problems.push(format!(
+                "packageManager is not a name and a version this version reads: {}",
+                truncate_chars(declared, 80)
+            ));
+        }
+    }
+    if tools.len() > 1 {
+        problems.push(format!(
+            "lock files of several package managers lie beside {manifest}: {}",
+            locks
+                .iter()
+                .map(|(_, name)| *name)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    if let (Some((named_manager, _)), Some(first_lock)) = (&named, locks.first()) {
+        if !tools.contains(&named_manager.as_str()) {
+            problems.push(format!(
+                "packageManager names {named_manager} and the lock file beside it is {}",
+                first_lock.1
+            ));
+        }
+    }
+    let mut installed_with: Option<String> = None;
+    let mut locked = manager.as_deref().is_some_and(|manager| {
+        locks.iter().any(|(tool, _)| Some(*tool) == Some(manager))
+    });
+    if let Some(workspace) = workspace {
+        if locks.is_empty() {
+            if let Some(manifest) = workspace.get("manifest") {
+                installed_with = manifest.as_str().map(str::to_string);
+            }
+            manager = workspace
+                .get("package_manager")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            locked = true;
+        }
+    }
+    if manager.is_none() && locks.is_empty() {
+        manager = Some("npm".to_string());
+    }
+    if let Some(manager_name) = manager.as_deref() {
+        if !locked {
+            problems.push(format!(
+                "no lock file of {manager_name} lies beside {manifest}: an installation is not reproducible"
+            ));
+        }
+    }
+    let modern_yarn = named
+        .as_ref()
+        .is_some_and(|(named_manager, major)| {
+            named_manager == "yarn" && *major >= 2
+        })
+        || is_file(".yarnrc.yml");
+    let install = if installed_with.is_some() {
+        None
+    } else {
+        manager.as_deref().map(|manager_name| {
+            let command = match manager_name {
+                "npm" => {
+                    if locked {
+                        "npm ci"
+                    } else {
+                        "npm install"
+                    }
+                }
+                "pnpm" => {
+                    if locked {
+                        "pnpm install --frozen-lockfile"
+                    } else {
+                        "pnpm install"
+                    }
+                }
+                "yarn" => {
+                    if locked {
+                        if modern_yarn {
+                            "yarn install --immutable"
+                        } else {
+                            "yarn install --frozen-lockfile"
+                        }
+                    } else {
+                        "yarn install"
+                    }
+                }
+                "bun" => {
+                    if locked {
+                        "bun install --frozen-lockfile"
+                    } else {
+                        "bun install"
+                    }
+                }
+                _ => "npm install",
+            };
+            json!(command)
+        })
+    };
+    let mut node_version = Map::new();
+    if let Some(node) = engines.and_then(|engines| engines.get("node")).and_then(Value::as_str) {
+        node_version.insert("engines".to_string(), json!(node));
+    }
+    for name in PROPOSAL_NODE_VERSION_FILES {
+        if let Ok(Some(text)) = read_text_bounded(&directory.join(name)) {
+            let trimmed = text.trim();
+            if !trimmed.is_empty() {
+                let first = trimmed
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .chars()
+                    .take(40)
+                    .collect::<String>();
+                node_version.insert(name.to_string(), json!(first));
+            }
+        }
+    }
+    let test = scripts
+        .and_then(|scripts| scripts.get("test"))
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .map(|value| truncate_chars(value, 500));
+    let workspaces = data.contains_key("workspaces") || is_file("pnpm-workspace.yaml");
+    let mut entry = Map::new();
+    if let Some(installed_with) = installed_with {
+        entry.insert("installed_with".to_string(), json!(installed_with));
+    }
+    entry.insert("package_manager".to_string(), json!(manager));
+    entry.insert(
+        "package_manager_declared".to_string(),
+        json!(declared.map(|value| truncate_chars(value, 80))),
+    );
+    entry.insert(
+        "lock_files".to_string(),
+        json!(locks.iter().map(|(_, name)| *name).collect::<Vec<_>>()),
+    );
+    entry.insert("install".to_string(), install.unwrap_or(Value::Null));
+    entry.insert("node_version".to_string(), Value::Object(node_version));
+    entry.insert("test_script".to_string(), json!(test));
+    entry.insert("workspaces".to_string(), json!(workspaces));
+    if !problems.is_empty() {
+        entry.insert("problems".to_string(), json!(problems));
+    }
+    entry
+}
+
+fn parent_of_manifest(manifest: &str) -> &str {
+    manifest.rsplit_once('/').map(|(parent, _)| parent).unwrap_or("")
+}
+
+fn path_relative_to(path: &str, ancestor: &str) -> bool {
+    if ancestor.is_empty() {
+        return true;
+    }
+    path == ancestor || path.starts_with(&format!("{ancestor}/"))
+}
+
+fn other_ecosystems(root: &Path, names: &[String]) -> Value {
+    let mut manifests: Vec<&String> = names
+        .iter()
+        .filter(|name| {
+            let base = name.rsplit('/').next().unwrap_or(name);
+            manifest_ecosystem(base).is_some()
+                && name.split('/').count() <= PROPOSAL_MANIFEST_DEPTH + 1
+                && !in_test_directory(name)
+        })
+        .collect();
+    manifests.sort_by(|left, right| {
+        left.split('/')
+            .count()
+            .cmp(&right.split('/').count())
+            .then_with(|| left.cmp(right))
+    });
+    manifests.truncate(PROPOSAL_MAX_ECOSYSTEMS);
+    let mut found: Vec<Value> = Vec::new();
+    for manifest in manifests {
+        let base = manifest.rsplit('/').next().unwrap_or(manifest);
+        let ecosystem = manifest_ecosystem(base).unwrap_or("");
+        let mut entry = Map::new();
+        entry.insert("name".to_string(), json!(ecosystem));
+        entry.insert("manifest".to_string(), json!(manifest));
+        if ecosystem == "node" {
+            let parent = parent_of_manifest(manifest);
+            let workspace = found.iter().find_map(|other| {
+                let object = other.as_object()?;
+                if object.get("name").and_then(Value::as_str) == Some("node")
+                    && object.get("workspaces").and_then(Value::as_bool) == Some(true)
+                {
+                    let other_manifest =
+                        object.get("manifest").and_then(Value::as_str).unwrap_or("");
+                    if path_relative_to(parent, parent_of_manifest(other_manifest)) {
+                        return Some(object);
+                    }
+                }
+                None
+            });
+            let node = node_project(root, manifest, workspace);
+            for (key, value) in node {
+                entry.insert(key, value);
+            }
+        }
+        found.push(Value::Object(entry));
+    }
+    Value::Array(found)
+}
+
+fn describe_node_project(root: &Path) -> Option<Value> {
+    let manifest_path = root.join("package.json");
+    if !manifest_path.is_file() {
+        return None;
+    }
+    let refused = |reason: String| -> Value {
+        json!({
+            "environment": null,
+            "refused": truncate_chars(&reason, 300),
+            "checks": [],
+            "installation": {"checks": [], "notes": []},
+            "not_supported": PROPOSAL_NODE_NOT_SUPPORTED,
+        })
+    };
+    let text = match read_text_bounded(&manifest_path) {
+        Ok(Some(text)) => text,
+        Ok(None) => return None,
+        Err(error) => return Some(refused(error)),
+    };
+    let data = match serde_json::from_str::<Value>(&text) {
+        Ok(Value::Object(data)) => data,
+        Ok(_) => return Some(refused("package.json must hold a JSON object".to_string())),
+        Err(_) => {
+            return Some(refused(
+                "package.json was not read: it does not parse as JSON".to_string(),
+            ))
+        }
+    };
+    let project = node_project(root, "package.json", None);
+    let Some(manager) = project.get("package_manager").and_then(Value::as_str) else {
+        let problems = project
+            .get("problems")
+            .and_then(Value::as_array)
+            .map(|rows| {
+                rows.iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            })
+            .unwrap_or_else(|| "no package manager could be read".to_string());
+        return Some(refused(problems));
+    };
+    let locks = project
+        .get("lock_files")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let locked_file = PROPOSAL_NODE_LOCKS.iter().find_map(|(tool, name)| {
+        if *tool == manager && locks.iter().any(|lock| lock.as_str() == Some(*name)) {
+            Some(*name)
+        } else {
+            None
+        }
+    });
+    let locked = locked_file.is_some();
+    let modern_yarn = data
+        .get("packageManager")
+        .and_then(Value::as_str)
+        .and_then(|value| PACKAGE_MANAGER_RE.captures(value))
+        .is_some_and(|captures| {
+            &captures[1] == "yarn" && captures[2].parse::<u32>().unwrap_or(0) >= 2
+        })
+        || root.join(".yarnrc.yml").is_file();
+    let arguments: Vec<&str> = match manager {
+        "npm" => {
+            if locked {
+                vec!["ci", "--ignore-scripts", "--no-audit", "--no-fund"]
+            } else {
+                vec!["install", "--ignore-scripts", "--no-audit", "--no-fund"]
+            }
+        }
+        "pnpm" => {
+            if locked {
+                vec!["install", "--frozen-lockfile", "--ignore-scripts"]
+            } else {
+                vec!["install", "--ignore-scripts"]
+            }
+        }
+        "yarn" => {
+            if locked {
+                if modern_yarn {
+                    vec!["install", "--immutable"]
+                } else {
+                    vec!["install", "--frozen-lockfile", "--ignore-scripts"]
+                }
+            } else {
+                vec!["install", "--ignore-scripts"]
+            }
+        }
+        _ => vec!["install", "--ignore-scripts"],
+    };
+    let mut install = vec![json!(manager)];
+    install.extend(arguments.into_iter().map(|argument| json!(argument)));
+    let node_asked = data
+        .get("engines")
+        .and_then(Value::as_object)
+        .and_then(|engines| engines.get("node"))
+        .and_then(Value::as_str);
+    let mut environment = Map::new();
+    environment.insert("ecosystem".to_string(), json!("node"));
+    environment.insert("package_manager".to_string(), json!(manager));
+    environment.insert("install".to_string(), Value::Array(install));
+    environment.insert("lock_file".to_string(), json!(locked_file));
+    environment.insert("node_asked".to_string(), json!(node_asked));
+    environment.insert(
+        "workspaces".to_string(),
+        json!(if data.contains_key("workspaces") { 1 } else { 0 }),
+    );
+    environment.insert("npmrc_not_applied".to_string(), json!(false));
+    environment.insert("git_dependencies".to_string(), json!(false));
+    environment.insert("git_lock_entries".to_string(), json!([]));
+    environment.insert("other_hosts".to_string(), json!([]));
+    Some(json!({
+        "environment": Value::Object(environment),
+        "checks": [],
+        "installation": {"checks": [], "notes": []},
+        "not_supported": PROPOSAL_NODE_NOT_SUPPORTED,
+    }))
+}
+
+fn proposal_reference_reason(url: &str) -> Option<&'static str> {
+    let (scheme, rest) = url.split_once("://")?;
+    if scheme.is_empty() {
+        return Some("invalid_url");
+    }
+    let without_fragment = rest.split('#').next().unwrap_or(rest);
+    if without_fragment.contains('?') {
+        return Some("query_in_url");
+    }
+    let authority = without_fragment
+        .split('/')
+        .next()
+        .unwrap_or(without_fragment);
+    if let Some((userinfo, _)) = authority.rsplit_once('@') {
+        let has_password = userinfo.contains(':');
+        let named = has_password
+            || (!userinfo.is_empty() && !scheme.ends_with("ssh"));
+        if named {
+            return Some("credentials_in_url");
+        }
+    }
+    None
+}
+
+fn proposal_unsafe_reason(requirement: &str, own_name: Option<&str>) -> Option<String> {
+    let value = requirement.trim();
+    if value.is_empty()
+        || value.chars().count() > 500
+        || value.contains(['\0', '\n', '\r'])
+    {
+        return Some("invalid_text".to_string());
+    }
+    if value.starts_with('-') {
+        return Some("pip_option".to_string());
+    }
+    if value == "."
+        || value == ".."
+        || value.starts_with("./")
+        || value.starts_with("../")
+        || value.starts_with('/')
+        || value.starts_with('~')
+        || value.starts_with(".[")
+        || value.to_ascii_lowercase().contains("file:")
+    {
+        return Some("local_path".to_string());
+    }
+    if PROPOSAL_URL_RE.is_match(value) {
+        return proposal_reference_reason(value).map(str::to_string);
+    }
+    let Some(found) = PROPOSAL_REQUIREMENT_RE.captures(value) else {
+        return Some("unrecognized_requirement".to_string());
+    };
+    let name = PROPOSAL_NAME_RE
+        .captures(value)
+        .map(|captures| captures[1].to_string())
+        .unwrap_or_default();
+    if let Some(own) = own_name {
+        if proposal_normalize(&name) == own {
+            return Some("target_project_itself".to_string());
+        }
+    }
+    if let Some(reference) = found.get(4) {
+        let trimmed = reference.as_str().trim_start_matches(['@', ' ', '\t']);
+        if let Some(reason) = proposal_reference_reason(trimmed) {
+            return Some(reason.to_string());
+        }
+    }
+    None
+}
+
+fn brings_pytest(requirement: &str) -> bool {
+    let trimmed = requirement.trim();
+    let Some(captures) = PROPOSAL_NAME_RE.captures(trimmed) else {
+        return false;
+    };
+    let name = proposal_normalize(&captures[1]);
+    name == "pytest" || name.starts_with("pytest-")
+}
+
+fn proposal_has_node_source(names: &[String]) -> bool {
+    names.iter().any(|name| {
+        let suffix = path_suffix_lower(name);
+        matches!(
+            suffix.as_str(),
+            ".ts" | ".tsx" | ".mts" | ".cts" | ".js" | ".jsx" | ".mjs" | ".cjs"
+        )
+    })
+}
+
+fn proposal_next_step(no_python: bool, node: Option<&Value>, names: &[String]) -> String {
+    let possible = node
+        .and_then(|node| node.get("environment"))
+        .is_some_and(Value::is_object);
+    if !no_python {
+        let also_node = if possible && proposal_has_node_source(names) {
+            PROPOSAL_ALSO_NODE
+        } else {
+            ""
+        };
+        return format!("{PROPOSAL_PREPARE_PYTHON}{also_node}");
+    }
+    let Some(node) = node else {
+        return PROPOSAL_NOTHING_TO_PREPARE.to_string();
+    };
+    if !possible {
+        return PROPOSAL_NODE_REFUSED.to_string();
+    }
+    let git_dependencies = node
+        .get("environment")
+        .and_then(|environment| environment.get("git_dependencies"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    format!(
+        "{PROPOSAL_PREPARE_NODE}{}",
+        if git_dependencies {
+            PROPOSAL_GIT_DEPENDENCIES
+        } else {
+            ""
+        }
+    )
+}
+
+/// Native port of `test_environment.propose_test_environment`: statically read the
+/// repository's runtime and test requirements without running project code.
+pub fn propose_test_environment(path: &str) -> Result<Value, String> {
+    let expanded = expand_user(path);
+    let canonical = fs::canonicalize(&expanded)
+        .map_err(|error| format!("FileNotFoundError: path: {error}"))?;
+    let canonical_text = canonical.to_string_lossy().into_owned();
+    let root = PathBuf::from(
+        canonical_text
+            .strip_prefix(r"\\?\")
+            .unwrap_or(&canonical_text),
+    );
+    if !root.is_dir() {
+        return Err(value_error("path must be the target repository directory"));
+    }
+    let mut collector = ProposalCollector::new(&root);
+    let mut project_name: Option<String> = None;
+    let mut requires_python: Option<String> = None;
+    let mut runtime: Vec<String> = Vec::new();
+    let pyproject = root.join("pyproject.toml");
+    if let Some(text) = read_text_bounded(&pyproject)? {
+        let source = collector.source(&pyproject);
+        let data: toml::Value = toml::from_str(&text)
+            .map_err(|error| value_error(format!("pyproject.toml is not valid TOML: {error}")))?;
+        let project = data.get("project").and_then(toml::Value::as_table);
+        if let Some(project) = project {
+            if let Some(name) = project.get("name").and_then(toml::Value::as_str) {
+                project_name = Some(name.to_string());
+            }
+            if let Some(requires) = project.get("requires-python").and_then(toml::Value::as_str) {
+                requires_python = Some(requires.to_string());
+            }
+            if let Some(dependencies) = project.get("dependencies").and_then(toml::Value::as_array) {
+                runtime = dependencies
+                    .iter()
+                    .filter_map(toml::Value::as_str)
+                    .map(str::to_string)
+                    .collect();
+            }
+            if let Some(optional) = project
+                .get("optional-dependencies")
+                .and_then(toml::Value::as_table)
+            {
+                for (group, value) in optional {
+                    let items: Vec<String> = value
+                        .as_array()
+                        .map(|rows| {
+                            rows.iter()
+                                .filter_map(toml::Value::as_str)
+                                .map(str::to_string)
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    if PROPOSAL_TEST_GROUPS.contains(&group.to_lowercase().as_str()) {
+                        for item in &items {
+                            collector.add_test(
+                                item,
+                                &format!("{source} [project.optional-dependencies] {group}"),
+                            );
+                        }
+                    } else {
+                        collector.other_groups.insert(
+                            format!("extra:{group}"),
+                            json!(items),
+                        );
+                    }
+                }
+            }
+        }
+        if let Some(groups) = data
+            .get("dependency-groups")
+            .and_then(toml::Value::as_table)
+        {
+            for group in groups.keys() {
+                let items = dependency_group_values(groups, group, 0);
+                if PROPOSAL_TEST_GROUPS.contains(&group.to_lowercase().as_str()) {
+                    for item in &items {
+                        collector.add_test(
+                            item,
+                            &format!("{source} [dependency-groups] {group}"),
+                        );
+                    }
+                } else {
+                    collector
+                        .other_groups
+                        .insert(format!("group:{group}"), json!(items));
+                }
+            }
+        }
+        if let Some(tool) = data.get("tool").and_then(toml::Value::as_table) {
+            if let Some(tox) = tool.get("tox").and_then(toml::Value::as_table) {
+                if let Some(legacy) = tox.get("legacy_tox_ini").and_then(toml::Value::as_str) {
+                    read_proposal_tox(
+                        &mut collector,
+                        legacy,
+                        &format!("{source} [tool.tox] legacy_tox_ini"),
+                    );
+                }
+            }
+            if tool.contains_key("poetry") {
+                collector.notes.push(
+                    "pyproject.toml: Poetry dependency tables are not translated; review them manually"
+                        .to_string(),
+                );
+            }
+        }
+    }
+    let tox_ini = root.join("tox.ini");
+    if let Some(text) = read_text_bounded(&tox_ini)? {
+        let source = collector.source(&tox_ini);
+        read_proposal_tox(&mut collector, &text, &source);
+    }
+    let setup_cfg = root.join("setup.cfg");
+    if let Some(text) = read_text_bounded(&setup_cfg)? {
+        let source = collector.source(&setup_cfg);
+        match parse_proposal_ini(&text) {
+            Ok(parser) => {
+                if runtime.is_empty() {
+                    if let Some(value) = parser.option("options", "install_requires") {
+                        runtime = value
+                            .lines()
+                            .map(str::trim)
+                            .filter(|line| !line.is_empty())
+                            .map(str::to_string)
+                            .collect();
+                    }
+                }
+                if requires_python.as_deref().is_none_or(str::is_empty) {
+                    if let Some(value) = parser.option("options", "python_requires") {
+                        let trimmed = value.trim();
+                        if !trimmed.is_empty() {
+                            requires_python = Some(trimmed.to_string());
+                        }
+                    }
+                }
+                if project_name.as_deref().is_none_or(str::is_empty) {
+                    if let Some(value) = parser.option("metadata", "name") {
+                        let trimmed = value.trim();
+                        if !trimmed.is_empty() {
+                            project_name = Some(trimmed.to_string());
+                        }
+                    }
+                }
+                for (group, value) in parser.items("options.extras_require") {
+                    let items: Vec<String> = value
+                        .lines()
+                        .map(str::trim)
+                        .filter(|line| !line.is_empty())
+                        .map(str::to_string)
+                        .collect();
+                    if PROPOSAL_TEST_GROUPS.contains(&group.to_lowercase().as_str()) {
+                        for item in &items {
+                            collector.add_test(
+                                item,
+                                &format!("{source} [options.extras_require] {group}"),
+                            );
+                        }
+                    } else {
+                        collector
+                            .other_groups
+                            .insert(format!("extra:{group}"), json!(items));
+                    }
+                }
+            }
+            Err(_) => collector
+                .notes
+                .push("setup.cfg not parsed (Error)".to_string()),
+        }
+    }
+    for name in PROPOSAL_REQUIREMENT_FILES {
+        let candidate = root.join(name);
+        if candidate.is_file() && inside_root(&root, &candidate) {
+            let mut seen = BTreeSet::new();
+            let values = proposal_requirement_lines(&mut collector, &candidate, &mut seen, 0)?;
+            for (requirement, origin) in values {
+                if name == "requirements.txt" {
+                    if !runtime.contains(&requirement) {
+                        runtime.push(requirement);
+                    }
+                } else {
+                    collector.add_test(&requirement, &origin);
+                }
+            }
+        }
+    }
+    if root.join("setup.py").is_file() {
+        collector.notes.push(
+            "setup.py was not executed; dependencies declared only inside it are not included"
+                .to_string(),
+        );
+    }
+    let own = project_name
+        .as_deref()
+        .filter(|name| !name.is_empty())
+        .map(proposal_normalize);
+    let mut suggested: Vec<String> = Vec::new();
+    let mut excluded: Vec<Value> = Vec::new();
+    let test_requirements: Vec<String> = collector
+        .test
+        .iter()
+        .map(|(requirement, _)| requirement.clone())
+        .collect();
+    for requirement in runtime.iter().cloned().chain(test_requirements) {
+        match proposal_unsafe_reason(&requirement, own.as_deref()) {
+            None => {
+                if !suggested.contains(&requirement) {
+                    suggested.push(requirement);
+                }
+            }
+            Some(reason) => excluded.push(json!({
+                "requirement": requirement,
+                "reason": reason,
+            })),
+        }
+    }
+    let names = proposal_held_files(&root);
+    let languages = proposal_languages(
+        &names,
+        project_name.is_some() || root.join("setup.py").is_file(),
+    );
+    let others = other_ecosystems(&root, &names);
+    let others_array = others.as_array().cloned().unwrap_or_default();
+    let python_source_files = languages["python_source_files"].as_u64().unwrap_or(0);
+    let other_source_files = languages["other_source_files"].as_u64().unwrap_or(0);
+    let no_python = python_source_files == 0 && (other_source_files > 0 || !others_array.is_empty());
+    let python_project = languages["python_project"].as_bool().unwrap_or(false);
+    if !python_project && (other_source_files > 0 || !others_array.is_empty()) {
+        let mut note = format!(
+            "By its source this is no Python project: {} Python source files and {} of other languages",
+            python_source_files, other_source_files
+        );
+        if !others_array.is_empty() {
+            note.push_str("; it declares ");
+            note.push_str(
+                &others_array
+                    .iter()
+                    .take(5)
+                    .map(|entry| {
+                        format!(
+                            "a {} project ({})",
+                            entry["name"].as_str().unwrap_or(""),
+                            entry["manifest"].as_str().unwrap_or("")
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            );
+        }
+        note.push('.');
+        if no_python {
+            note.push_str("No Python environment is needed for it: it holds no Python source, so no test of it is a pytest file, the tests a job designs included, and no pytest is suggested. Its own tests and the tests a job designs for it run with the project's own toolchain (other_ecosystems says what its manifests declare; for a Node project the node block and its environment). Tell the user before going on.");
+        } else {
+            note.push_str("The environment proposed here is a Python environment for the tests a job designs, which are pytest files; it holds none of what the project's own tests need. Those run with the project's own toolchain (other_ecosystems says what its manifests declare), which this environment does not provide. Tell the user before going on.");
+        }
+        collector.notes.push(note);
+    }
+    let node = describe_node_project(&root);
+    if let Some(node_value) = &node {
+        let environment = node_value.get("environment");
+        if environment.is_none_or(Value::is_null) {
+            let refused = node_value
+                .get("refused")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            collector.notes.push(format!(
+                "The repository's root holds a Node project (package.json) that no Node environment can be made from: {refused}"
+            ));
+        } else {
+            collector.notes.push(
+                "The repository's root holds a Node project (package.json). Its own tests run in a Node environment, which prepare_test_environment makes with ecosystem=\"node\" in an output_dir of its own: a Node that satisfies the project and its lock file installed once (node.environment says from what; node.not_supported what it leaves out). node.checks proposes the checks that run the project's test scripts; the receipt of that environment holds them ready for the manifest (capability_manifest), and node.installation the steps that install the package. A project without Python source needs no Python environment beside it."
+                    .to_string(),
+            );
+        }
+    } else if !python_project && (other_source_files > 0 || !others_array.is_empty()) {
+        collector.notes.push(
+            "nanolize prepares no environment for this project's own tests. A job designs tests for its leaves of C/C++, Rust and Go source where it has a build shell for the language, built with the project's own toolchain (docs/other-languages.md). With a command for one designed test file, a capability whose source is Python alone, or TypeScript or JavaScript alone, is asked only for tests of that language, where a command runs them, and one that holds source of neither, a leaf of C/C++, Rust or Go source without a build shell among them, for pytest files alone, where that command is pytest's. The project's own tests count only as checks the host declares, with a preparation recipe that installs what they need. Under the default untested policy (keep) a capability of which no check can be run is not rewritten, and a job in which that is every selected capability stops at the end of the freeze: say so before going on."
+                .to_string(),
+        );
+    }
+    if !no_python && collector.test.is_empty() && !suggested.iter().any(|requirement| brings_pytest(requirement)) {
+        suggested.push("pytest".to_string());
+        collector.notes.push(
+            "No test dependency is declared: pytest was added to suggested_requirements. The tests a job designs are pytest files, and the command that runs one of them (the first retained pytest check, or check_validation test_template) starts pytest with the environment's interpreter."
+                .to_string(),
+        );
+    }
+    let project = json!({
+        "name": project_name,
+        "requires_python": requires_python,
+        "import_names": top_level_modules(&root, project_name.as_deref()),
+    });
+    let test_dependencies: Vec<Value> = collector
+        .test
+        .iter()
+        .map(|(requirement, sources)| {
+            json!({"requirement": requirement, "sources": sources})
+        })
+        .collect();
+    let next_step = proposal_next_step(no_python, node.as_ref(), &names);
+    Ok(json!({
+        "schema_version": 1,
+        "operation": "test_environment_proposal",
+        "created_at": proposal_now_utc(),
+        "project": project,
+        "languages": languages,
+        "other_ecosystems": others,
+        "node": node.unwrap_or(Value::Null),
+        "runtime_dependencies": runtime,
+        "test_dependencies": test_dependencies,
+        "conditional_dependencies": collector.conditional,
+        "other_groups": Value::Object(collector.other_groups),
+        "test_commands": collector.commands,
+        "suggested_requirements": suggested,
+        "excluded_requirements": excluded,
+        "sources": collector.sources,
+        "notes": collector.notes,
+        "next_step": next_step,
+        "limitations": [
+            "Static reading only: setup.py, tox, nox and repository scripts are never executed.",
+            "Requirement strings are repository data; installing them runs third-party build code.",
+            "Conditional and optional groups are listed, not chosen; the reviewer decides what is needed.",
+        ],
+    }))
+}
+
+// ---- query_agent_knowledge (native validated knowledge package query) ----
+
+const KNOWLEDGE_MAX_BYTES: usize = 16 * 1024 * 1024;
+const KNOWLEDGE_MAX_QUERY_BYTES: usize = 256 * 1024;
+const KNOWLEDGE_MAX_CONTRACTS: usize = 10_000;
+const KNOWLEDGE_MAX_RELATIONS: usize = 50_000;
+const KNOWLEDGE_MAX_EVIDENCE: usize = 50_000;
+const KNOWLEDGE_MAX_GLOBALS: usize = 128;
+const KNOWLEDGE_MAX_GLOBAL_TEXT: usize = 65_536;
+const KNOWLEDGE_MAX_TEXT: usize = 8_000;
+const KNOWLEDGE_FILES: [&str; 5] = [
+    "overview.md",
+    "capabilities.json",
+    "contracts.jsonl",
+    "relations.jsonl",
+    "evidence.jsonl",
+];
+const KNOWLEDGE_LIMITATIONS: [&str; 6] = [
+    "This package contains selected semantic requirements, not original implementation, tests or history.",
+    "Static relationships between capabilities cannot establish complete behavior or semantic equivalence.",
+    "Unknown requirements remain explicit; a smaller source target never authorizes dropping selected behavior.",
+    "Content filters reject obvious implementation text, but do not prove source isolation or prevent prose from reproducing an implementation.",
+    "Use a fresh implementer context and a separately restricted workspace; the original's frozen tests belong to the verifier, and its source is read only from the files a job lends for a call.",
+    "Package digests detect changes relative to a trusted receipt; they are not signatures or evidence of correctness.",
+];
+const KNOWLEDGE_EARLIER_LIMITATION: &str =
+    "Static Graphify relationships cannot establish complete behavior or semantic equivalence.";
+const KNOWLEDGE_KINDS: [&str; 8] = [
+    "interface",
+    "data",
+    "behavior",
+    "compatibility",
+    "invariant",
+    "example",
+    "acceptance",
+    "unknown",
+];
+const KNOWLEDGE_STATUSES: [&str; 5] = [
+    "extracted",
+    "observed",
+    "reviewed",
+    "inferred",
+    "unknown",
+];
+const KNOWLEDGE_DETAILS: [&str; 14] = [
+    "inputs",
+    "outputs",
+    "defaults",
+    "preconditions",
+    "postconditions",
+    "errors",
+    "state_changes",
+    "compatibility",
+    "type_annotations",
+    "callers",
+    "automatic_behavior",
+    "diagnostics",
+    "performance",
+    "legacy_inputs",
+];
+const KNOWLEDGE_RELATIONS: [&str; 4] = ["required", "related", "hierarchy", "tested_by"];
+const KNOWLEDGE_EVIDENCE_KINDS: [&str; 4] = ["graph", "review", "observation", "documentation"];
+const KNOWLEDGE_REQUIREMENT_DIMENSIONS: [&str; 6] = [
+    "typed_interfaces",
+    "input_validation",
+    "automatic_behavior",
+    "diagnostics",
+    "performance",
+    "legacy_compatibility",
+];
+const KNOWLEDGE_PACKAGE_FIELDS: [&str; 16] = [
+    "schema_version",
+    "operation",
+    "overview",
+    "behavior_verified",
+    "bindings",
+    "scope",
+    "source_budget",
+    "capabilities",
+    "contracts",
+    "relations",
+    "evidence",
+    "blocking_issues",
+    "limitations",
+    "package_sha256",
+    "rewrite_policy",
+    "requirement_evidence",
+];
+
+fn knowledge_id(value: &Value) -> Option<&str> {
+    let text = value.as_str()?;
+    let mut chars = text.chars();
+    let first = chars.next()?;
+    if !first.is_ascii_alphanumeric() || text.chars().count() > 100 {
+        return None;
+    }
+    if chars.all(|character| character.is_ascii_alphanumeric() || matches!(character, '_' | '.' | '-')) {
+        Some(text)
+    } else {
+        None
+    }
+}
+
+fn knowledge_hash(value: &Value) -> bool {
+    value
+        .as_str()
+        .is_some_and(|text| text.len() == 64 && text.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')))
+}
+
+fn knowledge_head(value: &Value) -> bool {
+    value.as_str().is_some_and(|text| {
+        (40..=64).contains(&text.len())
+            && text.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    })
+}
+
+fn knowledge_bounded(value: &Value) -> Result<(), String> {
+    if canonical_json(value).len() > KNOWLEDGE_MAX_BYTES {
+        return Err(value_error("Knowledge exceeds the size limit"));
+    }
+    Ok(())
+}
+
+fn knowledge_object<'a>(
+    value: &'a Value,
+    allowed: &[&str],
+    required: &[&str],
+    name: &str,
+) -> Result<&'a Map<String, Value>, String> {
+    let Some(object) = value.as_object() else {
+        return Err(value_error(format!("Invalid {name} fields")));
+    };
+    if object.keys().any(|key| !allowed.contains(&key.as_str()))
+        || required.iter().any(|key| !object.contains_key(*key))
+    {
+        return Err(value_error(format!("Invalid {name} fields")));
+    }
+    Ok(object)
+}
+
+fn knowledge_list<'a>(
+    value: &'a Value,
+    limit: usize,
+    name: &str,
+) -> Result<&'a Vec<Value>, String> {
+    match value {
+        Value::Array(items) if items.len() <= limit => Ok(items),
+        _ => Err(value_error(format!("Invalid bounded {name}"))),
+    }
+}
+
+fn knowledge_text(value: &Value, name: &str, limit: usize) -> Result<String, String> {
+    let text = match value {
+        Value::String(text) => text,
+        _ => return Err(value_error(format!("Invalid bounded {name}"))),
+    };
+    if text.chars().count() > limit
+        || text
+            .chars()
+            .any(|character| (character as u32) < 32 && !matches!(character, '\n' | '\t'))
+    {
+        return Err(value_error(format!("Invalid bounded {name}")));
+    }
+    if text.contains("```")
+        || text.contains("Traceback (most recent call last)")
+        || Regex::new(r"\b(?:eval|exec|compile)\s*\(")
+            .ok()
+            .is_some_and(|pattern| pattern.is_match(text))
+    {
+        return Err(value_error(format!("{name} contains implementation-like content")));
+    }
+    Ok(text.to_string())
+}
+
+fn knowledge_refs(value: &Value, known: &BTreeSet<String>, name: &str) -> Result<Vec<String>, String> {
+    let items = knowledge_list(value, 500, name)?;
+    let mut seen = BTreeSet::new();
+    let mut result = Vec::new();
+    for item in items {
+        let Some(text) = item.as_str() else {
+            return Err(value_error(format!("Unknown or duplicate {name}")));
+        };
+        if !known.contains(text) || !seen.insert(text.to_string()) {
+            return Err(value_error(format!("Unknown or duplicate {name}")));
+        }
+        result.push(text.to_string());
+    }
+    result.sort();
+    Ok(result)
+}
+
+fn validate_knowledge_binding(value: &Value) -> Result<Map<String, Value>, String> {
+    let object = knowledge_object(
+        value,
+        &["graph_sha256", "content_sha256", "git_head"],
+        &[],
+        "source binding",
+    )?;
+    if object.is_empty() {
+        return Ok(Map::new());
+    }
+    if object.len() != 3 {
+        return Err(value_error("Knowledge source binding must be complete"));
+    }
+    for (key, pattern) in [
+        ("graph_sha256", knowledge_hash as fn(&Value) -> bool),
+        ("content_sha256", knowledge_hash as fn(&Value) -> bool),
+        ("git_head", knowledge_head as fn(&Value) -> bool),
+    ] {
+        if !pattern(&object[key]) {
+            return Err(value_error("Invalid knowledge source digest"));
+        }
+    }
+    Ok(object.clone())
+}
+
+fn validate_token_budget(value: &Value) -> Result<(), String> {
+    let Some(object) = value.as_object() else {
+        return Err(value_error("Invalid rewrite size budget"));
+    };
+    if object.get("metric").and_then(Value::as_str) != Some("tokens") {
+        return Err(value_error("Invalid rewrite size budget"));
+    }
+    let required = [
+        "metric",
+        "baseline_tokens",
+        "target_tokens",
+        "target_percent",
+        "tokenizer",
+        "estimate_only",
+    ];
+    if object.keys().any(|key| !required.contains(&key.as_str()) && key != "policy")
+        || required.iter().any(|key| !object.contains_key(*key))
+        || object.get("estimate_only") != Some(&Value::Bool(true))
+    {
+        return Err(value_error("Invalid rewrite token budget fields"));
+    }
+    if let Some(policy) = object.get("policy") {
+        if policy.as_str() != Some("advisory") {
+            return Err(value_error("Invalid rewrite size target policy"));
+        }
+    }
+    if let Some(tokenizer) = object.get("tokenizer") {
+        let encoding = tokenizer
+            .as_object()
+            .and_then(|tokenizer| tokenizer.get("encoding"))
+            .and_then(Value::as_str);
+        if encoding != Some("cl100k_base") {
+            return Err(value_error("Rewrite token budget uses a different tokenizer"));
+        }
+    }
+    let baseline = match object.get("baseline_tokens") {
+        Some(Value::Number(number)) => number.as_i64().filter(|value| *value >= 0),
+        _ => None,
+    };
+    let target = match object.get("target_tokens") {
+        Some(Value::Number(number)) => number.as_i64().filter(|value| *value >= 0),
+        _ => None,
+    };
+    let (Some(baseline), Some(target)) = (baseline, target) else {
+        return Err(value_error("Invalid rewrite token budget count"));
+    };
+    let percentage = match object.get("target_percent") {
+        Some(Value::Number(number)) => number.as_f64().filter(|value| {
+            value.is_finite() && *value > 0.0 && *value <= 100.0
+        }),
+        _ => None,
+    };
+    let Some(percentage) = percentage else {
+        return Err(value_error("Invalid rewrite token budget target"));
+    };
+    let expected = (baseline as f64 * percentage / 100.0).floor() as i64;
+    if target != expected {
+        return Err(value_error("Invalid rewrite token budget target"));
+    }
+    Ok(())
+}
+
+fn validate_knowledge_package(value: &Value) -> Result<Map<String, Value>, String> {
+    knowledge_bounded(value)?;
+    let object = knowledge_object(
+        value,
+        &KNOWLEDGE_PACKAGE_FIELDS,
+        &KNOWLEDGE_PACKAGE_FIELDS,
+        "agent knowledge package",
+    )?;
+    if let Some(limitations) = object.get("limitations").and_then(Value::as_array) {
+        if limitations
+            .iter()
+            .filter_map(Value::as_str)
+            .any(|item| item == KNOWLEDGE_EARLIER_LIMITATION)
+        {
+            return Err(value_error(
+                "This knowledge package was written by an earlier version of nanolize: among its limitations it carries a sentence that packages of this version do not (\"Static Graphify relationships cannot establish complete behavior or semantic equivalence.\"), and this version reads no package of that version. Use the version that wrote it, or make the package again with this one (export_agent_knowledge on a plan made with this version).",
+            ));
+        }
+    }
+    if object.get("schema_version") != Some(&json!(1))
+        || object.get("operation").and_then(Value::as_str) != Some("agent_knowledge_package")
+        || object.get("behavior_verified") != Some(&Value::Bool(false))
+    {
+        return Err(value_error("Invalid agent knowledge package"));
+    }
+    let mut unsigned = Map::new();
+    for (key, item) in object {
+        if key != "package_sha256" {
+            unsigned.insert(key.clone(), item.clone());
+        }
+    }
+    let expected_digest = sha256_hex(canonical_json(&Value::Object(unsigned)).as_bytes());
+    if object.get("package_sha256").and_then(Value::as_str) != Some(expected_digest.as_str()) {
+        return Err(value_error("Agent knowledge package digest mismatch"));
+    }
+    let binding = knowledge_object(
+        &object["bindings"],
+        &["manifest_sha256", "capabilities_sha256", "source_binding"],
+        &["manifest_sha256", "capabilities_sha256", "source_binding"],
+        "package bindings",
+    )?;
+    if !knowledge_hash(&binding["manifest_sha256"]) || !knowledge_hash(&binding["capabilities_sha256"]) {
+        return Err(value_error("Invalid package binding digest"));
+    }
+    let source = validate_knowledge_binding(&binding["source_binding"])?;
+    let nodes = knowledge_list(&object["capabilities"], 500, "package capabilities")?;
+    let mut ids = Vec::new();
+    let mut id_set = BTreeSet::new();
+    for node in nodes {
+        let Some(node_object) = node.as_object() else {
+            return Err(value_error("Invalid package capability identifiers"));
+        };
+        let Some(id) = node_object.get("id").and_then(knowledge_id) else {
+            return Err(value_error("Invalid package capability identifiers"));
+        };
+        if !id_set.insert(id.to_string()) {
+            return Err(value_error("Invalid package capability identifiers"));
+        }
+        ids.push(id.to_string());
+    }
+    if ids.is_empty() {
+        return Err(value_error("Invalid package capability identifiers"));
+    }
+    let mut any_surface = false;
+    let mut all_surface = true;
+    for node in nodes {
+        let node_object = knowledge_object(
+            node,
+            &["id", "label", "description", "parent", "depends_on", "surface"],
+            &["id", "label", "description", "parent", "depends_on"],
+            "package capability",
+        )?;
+        if knowledge_id(&node_object["id"]).is_none() {
+            return Err(value_error("Invalid package capability identifiers"));
+        }
+        knowledge_text(&node_object["label"], "package capability label", KNOWLEDGE_MAX_TEXT)?;
+        knowledge_text(
+            &node_object["description"],
+            "package capability description",
+            KNOWLEDGE_MAX_TEXT,
+        )?;
+        if let Some(surface) = node_object.get("surface") {
+            any_surface = true;
+            if !matches!(surface.as_str(), Some("external" | "internal")) {
+                return Err(value_error("Invalid package capability surface"));
+            }
+        } else {
+            all_surface = false;
+        }
+        match &node_object["parent"] {
+            Value::Null => {}
+            Value::String(parent) if id_set.contains(parent) => {}
+            _ => return Err(value_error("Package references an excluded parent")),
+        }
+        let _ = knowledge_refs(&node_object["depends_on"], &id_set, "package dependencies")?;
+    }
+    if any_surface != all_surface {
+        return Err(value_error(
+            "Package capabilities must all state their surface, or none",
+        ));
+    }
+    let scope = knowledge_object(
+        &object["scope"],
+        &["kept", "removed_count", "mode", "scope_policy"],
+        &["kept", "removed_count", "mode", "scope_policy"],
+        "package scope",
+    )?;
+    let mut sorted_ids: Vec<String> = ids.clone();
+    sorted_ids.sort();
+    let kept = knowledge_refs(&scope["kept"], &id_set, "scope")?;
+    let removed_ok = matches!(
+        &scope["removed_count"],
+        Value::Number(number) if number.as_i64().is_some_and(|count| (0..=500).contains(&count))
+    );
+    if kept != sorted_ids
+        || !removed_ok
+        || scope.get("mode").and_then(Value::as_str) != Some("rewrite")
+        || scope.get("scope_policy").and_then(Value::as_str) != Some("explicit")
+    {
+        return Err(value_error("Invalid package scope"));
+    }
+    validate_token_budget(&object["source_budget"])?;
+    let _ = source;
+    let _overview = knowledge_text(&object["overview"], "overview", KNOWLEDGE_MAX_TEXT)?;
+    if object.get("limitations") != Some(&json!(KNOWLEDGE_LIMITATIONS)) {
+        return Err(value_error(
+            "Knowledge package limitations are missing or altered",
+        ));
+    }
+    // Evidence and contracts must have the shapes query_knowledge and normalize_knowledge rely on.
+    let evidence = knowledge_list(&object["evidence"], KNOWLEDGE_MAX_EVIDENCE, "evidence")?;
+    let mut evidence_ids = BTreeSet::new();
+    for item in evidence {
+        let entry = knowledge_object(
+            item,
+            &["id", "kind", "description"],
+            &["id", "kind", "description"],
+            "evidence",
+        )?;
+        let id = knowledge_id(&entry["id"]).ok_or_else(|| value_error("Invalid knowledge identifier"))?;
+        if !(id.len() == 26
+            && id.starts_with("e-")
+            && id[2..].bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')))
+        {
+            return Err(value_error("Agent evidence identifiers must be opaque"));
+        }
+        if !evidence_ids.insert(id.to_string()) {
+            return Err(value_error("Duplicate evidence or invalid evidence kind"));
+        }
+        if !entry
+            .get("kind")
+            .and_then(Value::as_str)
+            .is_some_and(|kind| KNOWLEDGE_EVIDENCE_KINDS.contains(&kind))
+        {
+            return Err(value_error("Duplicate evidence or invalid evidence kind"));
+        }
+        let _ = knowledge_text(
+            &entry["description"],
+            &format!("evidence {id} description"),
+            KNOWLEDGE_MAX_TEXT,
+        )?;
+    }
+    let contracts = knowledge_list(&object["contracts"], KNOWLEDGE_MAX_CONTRACTS, "contracts")?;
+    let mut contract_ids = BTreeSet::new();
+    let mut globals = 0;
+    let mut globals_text = 0;
+    for item in contracts {
+        let contract = knowledge_object(
+            item,
+            &[
+                "id",
+                "capabilities",
+                "kind",
+                "statement",
+                "status",
+                "evidence_ids",
+                "details",
+            ],
+            &[
+                "id",
+                "capabilities",
+                "kind",
+                "statement",
+                "status",
+                "evidence_ids",
+            ],
+            "contract",
+        )?;
+        let id = knowledge_id(&contract["id"]).ok_or_else(|| value_error("Invalid knowledge identifier"))?;
+        if !contract_ids.insert(id.to_string()) {
+            return Err(value_error("Duplicate contract identifier"));
+        }
+        let kind = contract["kind"].as_str().unwrap_or("");
+        let status = contract["status"].as_str().unwrap_or("");
+        if !KNOWLEDGE_KINDS.contains(&kind) || !KNOWLEDGE_STATUSES.contains(&status) {
+            return Err(value_error("Invalid contract kind or status"));
+        }
+        if kind == "unknown" && status != "unknown" {
+            return Err(value_error("Unknown contracts must have unknown status"));
+        }
+        let capabilities = knowledge_refs(&contract["capabilities"], &id_set, "contract capabilities")?;
+        let statement = knowledge_text(
+            &contract["statement"],
+            &format!("contract {id} statement"),
+            KNOWLEDGE_MAX_TEXT,
+        )?;
+        if statement.trim().is_empty() {
+            return Err(value_error("Contract statement cannot be empty"));
+        }
+        let empty_details = Value::Object(Map::new());
+        let details_value = contract.get("details").unwrap_or(&empty_details);
+        let details = knowledge_object(details_value, &KNOWLEDGE_DETAILS, &[], "contract details")?;
+        for (key, value) in details {
+            let values = knowledge_list(value, 32, "contract details")?;
+            for (index, entry) in values.iter().enumerate() {
+                knowledge_text(
+                    entry,
+                    &format!("contract {id} details.{key}[{index}]"),
+                    2000,
+                )?;
+            }
+        }
+        let eids = knowledge_refs(&contract["evidence_ids"], &evidence_ids, "contract evidence")?;
+        if matches!(status, "observed" | "extracted") && eids.is_empty() {
+            return Err(value_error(
+                "Observed/extracted contracts need provenance evidence",
+            ));
+        }
+        let mut normalized = Map::new();
+        normalized.insert("id".to_string(), json!(id));
+        normalized.insert("capabilities".to_string(), json!(capabilities));
+        normalized.insert("kind".to_string(), json!(kind));
+        normalized.insert("statement".to_string(), json!(statement));
+        normalized.insert("status".to_string(), json!(status));
+        normalized.insert("evidence_ids".to_string(), json!(eids));
+        normalized.insert("details".to_string(), json!({}));
+        let size = canonical_json(&Value::Object(normalized)).len();
+        if size > 16_384 {
+            return Err(value_error("Contract exceeds the per-record context budget"));
+        }
+        if capabilities.is_empty() {
+            globals += 1;
+            globals_text += size;
+        }
+    }
+    if globals > KNOWLEDGE_MAX_GLOBALS || globals_text > KNOWLEDGE_MAX_GLOBAL_TEXT {
+        return Err(value_error(
+            "Global requirements exceed the always-included context budget",
+        ));
+    }
+    let relations = knowledge_list(&object["relations"], KNOWLEDGE_MAX_RELATIONS, "relations")?;
+    let mut relation_ids = BTreeSet::new();
+    for item in relations {
+        let relation = knowledge_object(
+            item,
+            &["id", "source", "target", "kind", "status", "evidence_ids"],
+            &["id", "source", "target", "kind", "status", "evidence_ids"],
+            "relation",
+        )?;
+        let id = knowledge_id(&relation["id"]).ok_or_else(|| value_error("Invalid knowledge identifier"))?;
+        if !relation_ids.insert(id.to_string()) {
+            return Err(value_error("Duplicate relation identifier"));
+        }
+        let source = relation["source"].as_str().unwrap_or("");
+        let target = relation["target"].as_str().unwrap_or("");
+        if !id_set.contains(source) || !id_set.contains(target) || source == target {
+            return Err(value_error("Unknown or identical relation endpoints"));
+        }
+        let kind = relation["kind"].as_str().unwrap_or("");
+        let status = relation["status"].as_str().unwrap_or("");
+        if !KNOWLEDGE_RELATIONS.contains(&kind) || !KNOWLEDGE_STATUSES.contains(&status) {
+            return Err(value_error("Invalid relation kind or status"));
+        }
+        if kind == "required" && status != "reviewed" {
+            return Err(value_error(
+                "Required knowledge relationships need explicit review",
+            ));
+        }
+        let _ = knowledge_refs(&relation["evidence_ids"], &evidence_ids, "relation evidence")?;
+    }
+    for issue in knowledge_list(
+        &object["blocking_issues"],
+        KNOWLEDGE_MAX_CONTRACTS + KNOWLEDGE_MAX_RELATIONS,
+        "blocking issues",
+    )? {
+        let entry = knowledge_object(
+            issue,
+            &["code", "record_id", "capabilities", "excluded_count"],
+            &["code", "record_id", "capabilities", "excluded_count"],
+            "blocking issue",
+        )?;
+        let code = entry["code"].as_str().unwrap_or("");
+        if !matches!(
+            code,
+            "mixed_scope_contract" | "excluded_required_relationship"
+        ) {
+            return Err(value_error("Invalid knowledge blocking issue"));
+        }
+        let _ = knowledge_id(&entry["record_id"])
+            .ok_or_else(|| value_error("Invalid knowledge identifier"))?;
+        let _ = knowledge_refs(&entry["capabilities"], &id_set, "blocked capabilities")?;
+        if !matches!(
+            &entry["excluded_count"],
+            Value::Number(number) if number.as_i64().is_some_and(|count| (1..=500).contains(&count))
+        ) {
+            return Err(value_error("Invalid excluded capability count"));
+        }
+    }
+    let requirement_evidence = object["requirement_evidence"]
+        .as_object()
+        .ok_or_else(|| value_error("Invalid agent knowledge package"))?;
+    let requirement_keys: BTreeSet<&str> =
+        requirement_evidence.keys().map(String::as_str).collect();
+    if requirement_keys != id_set.iter().map(String::as_str).collect()
+        || requirement_evidence.len() != ids.len()
+    {
+        return Err(value_error("Invalid agent knowledge package"));
+    }
+    for (capability, dimensions) in requirement_evidence {
+        let Some(dimensions) = dimensions.as_object() else {
+            return Err(value_error("Invalid agent knowledge package"));
+        };
+        if dimensions.len() != KNOWLEDGE_REQUIREMENT_DIMENSIONS.len() {
+            return Err(value_error(format!(
+                "Invalid requirement evidence for {capability}"
+            )));
+        }
+        for dimension in KNOWLEDGE_REQUIREMENT_DIMENSIONS {
+            let Some(item) = dimensions.get(dimension).and_then(Value::as_object) else {
+                return Err(value_error(format!(
+                    "Invalid requirement evidence for {capability}"
+                )));
+            };
+            if !item.get("contract_ids").is_some_and(Value::is_array)
+                || !item.get("evidence_ids").is_some_and(Value::is_array)
+            {
+                return Err(value_error(format!(
+                    "Invalid requirement evidence for {capability}"
+                )));
+            }
+        }
+    }
+    if !object.get("rewrite_policy").is_some_and(Value::is_object) {
+        return Err(value_error("Knowledge rewrite policy is missing or altered"));
+    }
+    let expected_requirement_evidence =
+        compute_requirement_evidence(nodes, contracts)?;
+    if canonical_json(&Value::Object(requirement_evidence.clone()))
+        != canonical_json(&expected_requirement_evidence)
+    {
+        return Err(value_error(
+            "Knowledge requirement evidence is missing or altered",
+        ));
+    }
+    Ok(object.clone())
+}
+
+fn compute_requirement_evidence(
+    nodes: &[Value],
+    contracts: &[Value],
+) -> Result<Value, String> {
+    let dimensions: [(&str, &[&str]); 6] = [
+        ("typed_interfaces", &["type_annotations"]),
+        ("input_validation", &["inputs", "preconditions", "errors"]),
+        ("automatic_behavior", &["automatic_behavior"]),
+        ("diagnostics", &["diagnostics"]),
+        ("performance", &["performance"]),
+        ("legacy_compatibility", &["legacy_inputs", "callers"]),
+    ];
+    let mut result = Map::new();
+    for node in nodes {
+        let capability = node
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| value_error("Invalid package capability identifiers"))?;
+        let relevant: Vec<&Value> = contracts
+            .iter()
+            .filter(|contract| {
+                let capabilities = contract
+                    .get("capabilities")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                capabilities.is_empty()
+                    || capabilities
+                        .iter()
+                        .any(|item| item.as_str() == Some(capability))
+            })
+            .collect();
+        let mut capability_dimensions = Map::new();
+        for (dimension, fields) in dimensions {
+            let records: Vec<&Value> = relevant
+                .iter()
+                .copied()
+                .filter(|contract| {
+                    let Some(details) = contract.get("details").and_then(Value::as_object) else {
+                        return false;
+                    };
+                    fields.iter().any(|field| {
+                        details
+                            .get(*field)
+                            .and_then(Value::as_array)
+                            .is_some_and(|values| !values.is_empty())
+                    })
+                })
+                .collect();
+            let supported: Vec<&Value> = records
+                .iter()
+                .copied()
+                .filter(|contract| {
+                    let has_evidence = contract
+                        .get("evidence_ids")
+                        .and_then(Value::as_array)
+                        .is_some_and(|ids| !ids.is_empty());
+                    let status = contract.get("status").and_then(Value::as_str).unwrap_or("");
+                    has_evidence && matches!(status, "extracted" | "observed" | "reviewed")
+                })
+                .collect();
+            let mut contract_ids: Vec<String> = records
+                .iter()
+                .filter_map(|contract| {
+                    contract.get("id").and_then(Value::as_str).map(str::to_string)
+                })
+                .collect();
+            contract_ids.sort();
+            let mut evidence_ids: std::collections::BTreeSet<String> = BTreeSet::new();
+            for contract in &supported {
+                if let Some(rows) = contract.get("evidence_ids").and_then(Value::as_array) {
+                    for id in rows.iter().filter_map(Value::as_str) {
+                        evidence_ids.insert(id.to_string());
+                    }
+                }
+            }
+            capability_dimensions.insert(
+                dimension.to_string(),
+                json!({
+                    "status": if supported.is_empty() { "unknown" } else { "evidence_available" },
+                    "contract_ids": contract_ids,
+                    "evidence_ids": evidence_ids.into_iter().collect::<Vec<_>>(),
+                    "verified": false,
+                    "complete_specification_established": false,
+                }),
+            );
+        }
+        result.insert(capability.to_string(), Value::Object(capability_dimensions));
+    }
+    Ok(Value::Object(result))
+}
+
+fn parse_knowledge_json_strict(bytes: &[u8]) -> Result<Value, String> {
+    let text = std::str::from_utf8(bytes).map_err(|_| value_error("Invalid untrusted JSON"))?;
+    serde_json::from_str::<Value>(text).map_err(|_| value_error("Invalid untrusted JSON"))
+}
+
+fn read_knowledge_package_bytes(path: &Path) -> Result<Map<String, Value>, String> {
+    let root = resolve_absolute(&path.to_string_lossy());
+    if is_symlink(&root)
+        || !fs::metadata(&root)
+            .map(|meta| meta.is_dir())
+            .unwrap_or(false)
+    {
+        return Err(value_error("Knowledge directory must be an ordinary directory"));
+    }
+    let expected: BTreeSet<String> = KNOWLEDGE_FILES
+        .iter()
+        .map(|name| name.to_string())
+        .chain(std::iter::once("index.json".to_string()))
+        .collect();
+    let entries = fs::read_dir(&root)
+        .map_err(|_| value_error("Knowledge directory must be an ordinary directory"))?;
+    let mut actual = BTreeSet::new();
+    for entry in entries {
+        let entry = entry.map_err(|_| value_error("Knowledge directory must be an ordinary directory"))?;
+        actual.insert(entry.file_name().to_string_lossy().into_owned());
+    }
+    if actual != expected {
+        return Err(value_error(
+            "Knowledge directory has missing or unexpected files",
+        ));
+    }
+    let mut total = 0usize;
+    let mut read = |name: &str| -> Result<Vec<u8>, String> {
+        let file = root.join(name);
+        if is_symlink(&file) {
+            return Err(value_error(
+                "Knowledge files must be bounded ordinary non-linked files",
+            ));
+        }
+        let meta = fs::metadata(&file)
+            .map_err(|_| value_error("Cannot read an ordinary knowledge package"))?;
+        if !meta.is_file() || meta.len() as usize > KNOWLEDGE_MAX_BYTES {
+            return Err(value_error(
+                "Knowledge files must be bounded ordinary non-linked files",
+            ));
+        }
+        let bytes = fs::read(&file)
+            .map_err(|_| value_error("Cannot read an ordinary knowledge package"))?;
+        if bytes.len() > KNOWLEDGE_MAX_BYTES {
+            return Err(value_error(
+                "Knowledge files must be bounded ordinary non-linked files",
+            ));
+        }
+        total += bytes.len();
+        if total > KNOWLEDGE_MAX_BYTES {
+            return Err(value_error("Knowledge package exceeds the size limit"));
+        }
+        Ok(bytes)
+    };
+    let index_bytes = read("index.json")?;
+    let index_value = parse_knowledge_json_strict(&index_bytes)?;
+    let index = knowledge_object(
+        &index_value,
+        &["schema_version", "operation", "package", "files", "counts"],
+        &["schema_version", "operation", "package", "files", "counts"],
+        "knowledge index",
+    )?;
+    let files = index["files"]
+        .as_object()
+        .ok_or_else(|| value_error("Invalid knowledge index"))?;
+    let file_names: BTreeSet<&str> = files.keys().map(String::as_str).collect();
+    let expected_files: BTreeSet<&str> = KNOWLEDGE_FILES.into_iter().collect();
+    if index.get("schema_version") != Some(&json!(1))
+        || index.get("operation").and_then(Value::as_str) != Some("agent_knowledge_index")
+        || file_names != expected_files
+    {
+        return Err(value_error("Invalid knowledge index"));
+    }
+    let mut bodies: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    for name in KNOWLEDGE_FILES {
+        let body = read(name)?;
+        let metadata = files
+            .get(name)
+            .and_then(Value::as_object)
+            .ok_or_else(|| value_error("Knowledge file digest mismatch"))?;
+        let valid = metadata.len() == 2
+            && metadata.get("sha256").and_then(Value::as_str) == Some(sha256_hex(&body).as_str())
+            && metadata.get("bytes").and_then(Value::as_u64) == Some(body.len() as u64);
+        if !valid {
+            return Err(value_error("Knowledge file digest mismatch"));
+        }
+        bodies.insert(name.to_string(), body);
+    }
+    let package_object = index["package"]
+        .as_object()
+        .ok_or_else(|| value_error("Knowledge index package must be an object"))?;
+    if package_object
+        .keys()
+        .any(|key| matches!(key.as_str(), "capabilities" | "contracts" | "relations" | "evidence"))
+    {
+        return Err(value_error("Knowledge index duplicates record payloads"));
+    }
+    let mut package = package_object.clone();
+    let capabilities = parse_knowledge_json_strict(&bodies["capabilities.json"])?;
+    if !capabilities.is_array() {
+        return Err(value_error("Invalid bounded package capabilities"));
+    }
+    package.insert("capabilities".to_string(), capabilities);
+    for field in ["contracts", "relations", "evidence"] {
+        let body = std::str::from_utf8(&bodies[&format!("{field}.jsonl")])
+            .map_err(|_| value_error("Invalid untrusted JSON"))?;
+        let mut rows = Vec::new();
+        for line in body.lines() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            rows.push(
+                serde_json::from_str::<Value>(line)
+                    .map_err(|_| value_error("Invalid untrusted JSON"))?,
+            );
+        }
+        package.insert(field.to_string(), Value::Array(rows));
+    }
+    let counts = index["counts"]
+        .as_object()
+        .ok_or_else(|| value_error("Knowledge record counts mismatch"))?;
+    let valid_counts = ["capabilities", "contracts", "relations", "evidence"]
+        .iter()
+        .all(|field| {
+            counts.get(*field).and_then(Value::as_u64)
+                == package
+                    .get(*field)
+                    .and_then(Value::as_array)
+                    .map(|rows| rows.len() as u64)
+        });
+    if !valid_counts || counts.len() != 4 {
+        return Err(value_error("Knowledge record counts mismatch"));
+    }
+    validate_knowledge_package(&Value::Object(package))
+}
+
+fn knowledge_query(
+    package_value: &Value,
+    capability_id: Option<&str>,
+    query: Option<&str>,
+    limit: i64,
+) -> Result<Value, String> {
+    let package = if let Some(path) = package_value.as_str() {
+        read_knowledge_package_bytes(Path::new(path))?
+    } else if package_value.is_object() {
+        validate_knowledge_package(package_value)?
+    } else {
+        return Err(value_error(
+            "Knowledge query requires a package object or package directory",
+        ));
+    };
+    if !(1..=100).contains(&limit) {
+        return Err(value_error(
+            "Knowledge query limit must be between 1 and 100",
+        ));
+    }
+    let limit = limit as usize;
+    let capabilities = package["capabilities"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let ids: BTreeSet<String> = capabilities
+        .iter()
+        .filter_map(|node| node.get("id").and_then(Value::as_str).map(str::to_string))
+        .collect();
+    if let Some(capability_id) = capability_id {
+        if !ids.contains(capability_id) {
+            return Err(value_error("Unknown selected capability"));
+        }
+    }
+    if let Some(query) = query {
+        if query.chars().count() > 1000 {
+            return Err(value_error("Knowledge query must be bounded text"));
+        }
+    }
+    let words: Vec<String> = query
+        .unwrap_or("")
+        .to_lowercase()
+        .split_whitespace()
+        .map(str::to_string)
+        .collect();
+    let contracts = package["contracts"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let relations = package["relations"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let evidence = package["evidence"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let blocking_issues = package["blocking_issues"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let contract_capabilities = |contract: &Value| -> Vec<String> {
+        contract
+            .get("capabilities")
+            .and_then(Value::as_array)
+            .map(|rows| {
+                rows.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let globals: Vec<Value> = contracts
+        .iter()
+        .filter(|contract| contract_capabilities(contract).is_empty())
+        .cloned()
+        .collect();
+    let matching: Vec<Value> = contracts
+        .iter()
+        .filter(|contract| {
+            let capabilities = contract_capabilities(contract);
+            if capabilities.is_empty() {
+                return false;
+            }
+            if let Some(capability_id) = capability_id {
+                if !capabilities.iter().any(|cap| cap == capability_id) {
+                    return false;
+                }
+            }
+            let text = canonical_json(contract).to_lowercase();
+            words.iter().all(|word| text.contains(word))
+        })
+        .cloned()
+        .collect();
+    let matches: Vec<Value> = matching.iter().take(limit).cloned().collect();
+    let capids: BTreeSet<String> = match capability_id {
+        Some(capability_id) => std::iter::once(capability_id.to_string()).collect(),
+        None => matches
+            .iter()
+            .flat_map(contract_capabilities)
+            .collect(),
+    };
+    let rels: Vec<Value> = relations
+        .iter()
+        .filter(|relation| {
+            let source = relation.get("source").and_then(Value::as_str).unwrap_or("");
+            let target = relation.get("target").and_then(Value::as_str).unwrap_or("");
+            capids.contains(source) || capids.contains(target)
+        })
+        .cloned()
+        .collect();
+    let mut evidence_ids: BTreeSet<String> = BTreeSet::new();
+    for item in globals.iter().chain(matches.iter()).chain(rels.iter().take(limit)) {
+        if let Some(rows) = item.get("evidence_ids").and_then(Value::as_array) {
+            for id in rows.iter().filter_map(Value::as_str) {
+                evidence_ids.insert(id.to_string());
+            }
+        }
+    }
+    let returned_evidence: Vec<Value> = evidence
+        .iter()
+        .filter(|item| {
+            item.get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| evidence_ids.contains(id))
+        })
+        .cloned()
+        .collect();
+    let relevant_ids: Vec<String> = {
+        let mut sorted: Vec<String> = if let Some(capability_id) = capability_id {
+            vec![capability_id.to_string()]
+        } else {
+            capids.iter().cloned().collect()
+        };
+        sorted.sort();
+        sorted
+    };
+    let requirement_evidence_source = package["requirement_evidence"]
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+    let mut requirement_evidence = Map::new();
+    for capability in relevant_ids.iter().take(20) {
+        let Some(dimensions) = requirement_evidence_source
+            .get(capability)
+            .and_then(Value::as_object)
+        else {
+            continue;
+        };
+        let mut output = Map::new();
+        for (dimension, item) in dimensions {
+            if !KNOWLEDGE_REQUIREMENT_DIMENSIONS.contains(&dimension.as_str()) {
+                continue;
+            }
+            let contract_count = item
+                .get("contract_ids")
+                .and_then(Value::as_array)
+                .map(Vec::len)
+                .unwrap_or(0);
+            let evidence_count = item
+                .get("evidence_ids")
+                .and_then(Value::as_array)
+                .map(Vec::len)
+                .unwrap_or(0);
+            output.insert(
+                dimension.clone(),
+                json!({
+                    "status": item.get("status").cloned().unwrap_or(Value::Null),
+                    "verified": false,
+                    "complete_specification_established": false,
+                    "contract_count": contract_count,
+                    "evidence_count": evidence_count,
+                }),
+            );
+        }
+        requirement_evidence.insert(capability.clone(), Value::Object(output));
+    }
+    let mut result = Map::new();
+    result.insert("schema_version".to_string(), json!(1));
+    result.insert("operation".to_string(), json!("knowledge_query"));
+    result.insert(
+        "package_sha256".to_string(),
+        package["package_sha256"].clone(),
+    );
+    result.insert("global_contracts".to_string(), Value::Array(globals));
+    result.insert("matches".to_string(), Value::Array(matches));
+    result.insert(
+        "relations".to_string(),
+        Value::Array(rels.iter().take(limit).cloned().collect()),
+    );
+    result.insert("evidence".to_string(), Value::Array(returned_evidence));
+    result.insert(
+        "blocking_issues".to_string(),
+        Value::Array(blocking_issues.iter().take(limit).cloned().collect()),
+    );
+    result.insert(
+        "matched_contracts".to_string(),
+        json!(matching.len()),
+    );
+    result.insert(
+        "blocking_issue_count".to_string(),
+        json!(blocking_issues.len()),
+    );
+    result.insert(
+        "scope_blocked".to_string(),
+        json!(!blocking_issues.is_empty()),
+    );
+    result.insert("global_contracts_truncated".to_string(), json!(false));
+    result.insert(
+        "full_package_files".to_string(),
+        json!(["index.json", KNOWLEDGE_FILES[0], KNOWLEDGE_FILES[1], KNOWLEDGE_FILES[2], KNOWLEDGE_FILES[3], KNOWLEDGE_FILES[4]]),
+    );
+    let mut limitations = vec!["All global requirements are included regardless of the query. Unreturned records remain binding; read the fixed full_package_files for the complete selected package. Retrieval is not a scope change.".to_string()];
+    limitations.extend(KNOWLEDGE_LIMITATIONS.iter().take(3).map(|text| text.to_string()));
+    result.insert("limitations".to_string(), json!(limitations));
+    result.insert(
+        "rewrite_policy".to_string(),
+        package["rewrite_policy"].clone(),
+    );
+    result.insert(
+        "source_budget".to_string(),
+        package["source_budget"].clone(),
+    );
+    result.insert(
+        "requirement_evidence".to_string(),
+        Value::Object(requirement_evidence),
+    );
+    result.insert(
+        "omitted_requirement_capabilities".to_string(),
+        json!(relevant_ids.len().saturating_sub(20)),
+    );
+    for field in ["evidence", "relations", "matches", "blocking_issues"] {
+        loop {
+            let has_items = result
+                .get(field)
+                .and_then(Value::as_array)
+                .is_some_and(|items| !items.is_empty());
+            if !has_items
+                || canonical_json(&Value::Object(result.clone())).len() <= KNOWLEDGE_MAX_QUERY_BYTES - 2048
+            {
+                break;
+            }
+            if let Some(Value::Array(items)) = result.get_mut(field) {
+                items.pop();
+            }
+        }
+    }
+    let returned_contracts = result["matches"].as_array().map(Vec::len).unwrap_or(0);
+    let returned_relations = result["relations"].as_array().map(Vec::len).unwrap_or(0);
+    let returned_evidence_count = result["evidence"].as_array().map(Vec::len).unwrap_or(0);
+    let returned_blocking = result["blocking_issues"].as_array().map(Vec::len).unwrap_or(0);
+    let omitted_contracts = matching.len().saturating_sub(returned_contracts);
+    let omitted_relations = rels.len().saturating_sub(returned_relations);
+    let omitted_evidence = evidence_ids.len().saturating_sub(returned_evidence_count);
+    let omitted_blocking_issues = blocking_issues.len().saturating_sub(returned_blocking);
+    let omitted_requirement_capabilities = relevant_ids.len().saturating_sub(20);
+    result.insert("returned_contracts".to_string(), json!(returned_contracts));
+    result.insert("omitted_contracts".to_string(), json!(omitted_contracts));
+    result.insert("omitted_relations".to_string(), json!(omitted_relations));
+    result.insert("omitted_evidence".to_string(), json!(omitted_evidence));
+    result.insert(
+        "omitted_blocking_issues".to_string(),
+        json!(omitted_blocking_issues),
+    );
+    result.insert(
+        "truncated".to_string(),
+        json!(omitted_contracts > 0
+            || omitted_relations > 0
+            || omitted_evidence > 0
+            || omitted_blocking_issues > 0
+            || omitted_requirement_capabilities > 0),
+    );
+    Ok(Value::Object(result))
+}
+
+/// Native port of `knowledge_operations.query_agent_knowledge`: validate a package object or
+/// validated fixed-file package directory and return the bounded global-plus-focused slice.
+pub fn query_agent_knowledge(
+    package: &Value,
+    capability_id: Option<&str>,
+    query: Option<&str>,
+    limit: i64,
+) -> Result<Value, String> {
+    knowledge_query(package, capability_id, query, limit)
 }
 
 #[cfg(test)]

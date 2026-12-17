@@ -4,6 +4,7 @@
 //! tree, while `operations`, `verification` and `mcp` are self-contained native modules that
 //! can be wired into the binary incrementally without changing current CLI behavior.
 
+pub mod job_runtime;
 pub mod mcp;
 pub mod operations;
 pub mod verification;
