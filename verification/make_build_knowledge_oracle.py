@@ -6,10 +6,18 @@ import json
 from pathlib import Path
 import sys
 
+class LiteralRepeats(ast.NodeTransformer):
+    def visit_BinOp(self,node):
+        if isinstance(node.op,ast.Mult) and isinstance(node.left,ast.Constant) and isinstance(node.right,ast.Constant):
+            text,count=node.left.value,node.right.value
+            if isinstance(text,str) and len(text)<=8 and type(count) is int and 0<=count<=128:
+                return ast.Constant(text*count)
+        raise AssertionError("Unexpected non-literal original fixture expression")
+
 def assigned(node, target):
     for candidate in ast.walk(node):
         if isinstance(candidate,ast.Assign) and any(ast.unparse(t)==target for t in candidate.targets):
-            return ast.literal_eval(candidate.value)
+            return ast.literal_eval(LiteralRepeats().visit(deepcopy(candidate.value)))
     raise AssertionError("Pinned original assignment not found")
 
 def main():
