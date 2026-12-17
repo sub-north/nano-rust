@@ -1,6 +1,7 @@
 use anyhow::{Context,Result,ensure};
 use serde_json::Value;
-use std::fs;
+use std::{fs,io::ErrorKind,path::Path};
+use crate::knowledge_handles::hardened_export_tests::{Phase,ScratchPublisher};
 
 fn oracle()->Result<Option<Value>>{
     let Some(path)=std::env::var_os("SUB_NANO_END_TO_END_KNOWLEDGE_ORACLE") else{return Ok(None);};
@@ -21,6 +22,7 @@ fn end_to_end_knowledge_actual_source_to_compiled_artifact_and_queries()->Result
     let cases=data["compile_cases"].as_array().context("Missing original compiler/artifact outputs")?;
     ensure!(cases.len()==4,"Expected four actual original scope cases");
     let area=crate::knowledge_artifact_tests::RunnerArea::new()?;
+    let writer=ScratchPublisher::new(&area,"atomic-packages")?;
     let mut compared_files=0;
     let mut positives=0;
     let mut refused=0;
@@ -32,7 +34,13 @@ fn end_to_end_knowledge_actual_source_to_compiled_artifact_and_queries()->Result
         let valid=super::validated(&super::bytes(&package)?)?;
         let filemap=crate::knowledge_directory::artifact_bytes(&valid)?;
         let name=format!("compiled-case-{index}");
-        let dest=area.write_checked_fixture(&name,&valid)?;
+        let target=writer.child(&name)?;
+        let dest=writer.write(&name,&valid,|phase|{
+            if matches!(phase,Phase::Member(_)|Phase::BeforePublish){
+                ensure!(missing(&target),"Final package appeared before checked atomic publication");
+            }
+            Ok(())
+        })?;
         let actual=crate::knowledge_handles::read(&dest)?;
         ensure!(actual==filemap,"Ordinary checked Windows handles returned different native bytes");
         let utf8=row["end_to_end_files"].as_object().context("Missing actual original file bytes")?;
@@ -50,8 +58,8 @@ fn end_to_end_knowledge_actual_source_to_compiled_artifact_and_queries()->Result
         ensure!(checked.validated_records()==&package &&
             crate::knowledge_directory::artifact_bytes(&checked)?==actual,
             "Validated native directory does not round-trip deterministically");
-        let rejected=area.write_checked_fixture(&name,&valid).expect_err("Owned existing package was overwritten");
-        ensure!(rejected.downcast_ref::<std::io::Error>().is_some_and(|e|e.kind()==std::io::ErrorKind::AlreadyExists),
+        let rejected=writer.write(&name,&valid,|_|Ok(())).expect_err("Owned existing package was overwritten");
+        ensure!(rejected.to_string()=="Fixture export destination already exists",
             "Repeat write did not refuse the already claimed directory");
         ensure!(crate::knowledge_handles::read(&dest)?==actual,
             "Repeat-write refusal changed an existing verified artifact");
@@ -72,23 +80,23 @@ fn end_to_end_knowledge_actual_source_to_compiled_artifact_and_queries()->Result
             ensure!(Some(error.to_string().as_str())==case["error"].as_str(),"Native read-back refused at a different query boundary: {error}");
             refused+=1;
         }
-        println!("PASS fresh native scoped compile → isolated 6-file write → checked readback → 5 exact queries / 3 exact refusals: {}",row["case"]);
+        println!("PASS fresh native scoped compile → atomic isolated 6-file write → checked readback → 5 exact queries / 3 exact refusals: {}",row["case"]);
     }
     ensure!((compared_files,positives,refused,overwrite_refused)==(24,20,12,4),"Incomplete end-to-end coverage");
     println!("PASS 24 exact original disk hashes, 20 exact query outputs, 12 exact query refusals and 4 no-overwrite controls");
 
     // Reusing this fixture after parity is deliberate; it is already owned
     // by this test and cannot alias an external directory.
-    let first=area.child("compiled-case-0")?;
+    let first=writer.child("compiled-case-0")?;
     let verified=crate::knowledge_directory::validated_files(&crate::knowledge_handles::read(&first)?)?;
-    let sentinel=area.child("existing-unrelated")?;
+    let sentinel=writer.child("existing-unrelated")?;
     fs::create_dir(&sentinel)?;
     fs::write(sentinel.join("sentinel"),b"owned fixture must remain unchanged")?;
-    let err=area.write_checked_fixture("existing-unrelated",&verified).expect_err("Unrelated directory was unexpectedly replaced");
-    ensure!(err.downcast_ref::<std::io::Error>().is_some_and(|err|err.kind()==std::io::ErrorKind::AlreadyExists)&&
+    let err=writer.write("existing-unrelated",&verified,|_|Ok(())).expect_err("Unrelated directory was unexpectedly replaced");
+    ensure!(err.to_string()=="Fixture export destination already exists"&&
         fs::read(sentinel.join("sentinel"))?==b"owned fixture must remain unchanged"&&fs::read_dir(&sentinel)?.count()==1,
         "Protected directory was modified by the runner-only writer");
-    ensure!(area.write_checked_fixture("child/../unrelated",&verified).is_err(),
+    ensure!(writer.write("child/../unrelated",&verified,|_|Ok(())).is_err(),
         "Fixture writer accepted more than one plain runner-owned directory name");
     println!("PASS no change to existing unrelated sentinel and traversal-like destination refused");
 
@@ -101,28 +109,71 @@ fn end_to_end_knowledge_actual_source_to_compiled_artifact_and_queries()->Result
     let failure=crate::knowledge_directory::validated_files(&bits).err().context("Tampered bytes unexpectedly yielded trusted records")?;
     ensure!(failure.to_string()=="Knowledge file digest mismatch","Unexpected tampered data failure: {failure}");
     println!("PASS same-length tampered file refused by digest before any query");
+    writer.assert_no_stage()?;
     Ok(())
 }
 
+
+
+fn missing(path:&Path)->bool{fs::symlink_metadata(path).is_err_and(|error|error.kind()==ErrorKind::NotFound)}
 
 #[test]
 fn end_to_end_knowledge_late_verification_failure_stays_unpublished()->Result<()>{
     let Some(data)=oracle()? else{return Ok(());};
     let source=&data["compile_cases"][2];
-    let (_fresh,pack)=super::compile_knowledge_tests::compile(source,&data["rules"])?;
+    let (frozen,pack)=super::compile_knowledge_tests::compile(source,&data["rules"])?;
+    super::compile_knowledge_tests::exact_frozen_plan(&frozen,source)?;
+    ensure!(pack==source["expected_compiled"],"Unexpected package from the original-scoped modern carry input");
     let checked=super::validated(&super::bytes(&pack)?)?;
     let area=crate::knowledge_artifact_tests::RunnerArea::new()?;
-    let plot=area.child("failed-verification")?;
-    let before_trial=||->Result<()>{
-        // A fail-closed last inventory decision after staging, before commit.
-        anyhow::bail!("Injected six-file final verification refusal")
-    };
-    // Current complete path fills the final directory before the verification.
-    // This control makes that ordering observable, with the same scoped input.
-    let direct=area.write_checked_fixture("failed-verification",&checked)?;
-    ensure!(direct==plot,"The fixture requires the same controlled eventual name");
-    let refused=before_trial().expect_err("Injected late verification unexpectedly approved");
-    ensure!(refused.to_string()=="Injected six-file final verification refusal","Incorrect test fault");
-    ensure!(!plot.exists(),"Previous source-to-query writer had already exposed the final directory when late verification refused");
+    let writer=ScratchPublisher::new(&area,"atomic-late-controls")?;
+    let absent=writer.child("failed-verification")?;
+    let mut saw_all=false;
+    let refused=writer.write("failed-verification",&checked,|phase|{
+        ensure!(missing(&absent),"The eventual name appeared before the final verification decision");
+        if matches!(phase,Phase::Member(6)){saw_all=true;}
+        if matches!(phase,Phase::BeforePublish){anyhow::bail!("Injected six-file final verification refusal");}
+        Ok(())
+    }).err().context("Injected final verification unexpectedly published")?;
+    ensure!(saw_all&&refused.to_string()=="Injected six-file final verification refusal"&&missing(&absent),
+        "A late refusal at the actual six-file boundary left a public name");
+    writer.assert_no_stage()?;
+    println!("PASS late failure after all six flushed and validated leaves no final destination or staging residue");
+
+    let occupied=writer.child("occupied-after-staging")?;
+    let mut placed=false;
+    let refused=writer.write("occupied-after-staging",&checked,|phase|{
+        if matches!(phase,Phase::BeforePublish){
+            ensure!(missing(&occupied),"Collision fixture appeared before late competing claim");
+            fs::create_dir(&occupied)?;
+            fs::write(occupied.join("sentinel"),b"late competing publisher")?;
+            placed=true;
+        }
+        Ok(())
+    }).err().context("Late competitor's independent destination was replaced")?;
+    ensure!(placed&&refused.downcast_ref::<std::io::Error>().is_some()
+        && fs::read(occupied.join("sentinel"))?==b"late competing publisher"
+        && fs::read_dir(&occupied)?.count()==1,
+        "Late collision refusal did not preserve the competing writer's complete prior contents");
+    writer.assert_no_stage()?;
+    println!("PASS late competing name wins; no replacement, foreign sentinel unchanged, losing stage removed");
+
+    let committed=writer.child("lost-receipt-after-commit")?;
+    let refused=writer.write("lost-receipt-after-commit",&checked,|phase|{
+        if matches!(phase,Phase::Committed){anyhow::bail!("Injected receipt lost after successful rename");}
+        Ok(())
+    }).err().context("Post-commit receipt loss did not reach the boundary")?;
+    ensure!(refused.to_string()=="Publication committed; late receipt acknowledgment failed",
+        "The caller was not told that the name was already committed");
+    let disk=crate::knowledge_handles::read(&committed)?;
+    let validated=crate::knowledge_directory::validated_files(&disk)?;
+    ensure!(validated.validated_records()==&pack,"Receipt loss removed or changed the already committed package");
+    let q=&source["end_to_end_queries"][0];
+    ensure!(crate::knowledge_query::slice(&validated,&q["input"],&FOLD)?==q["result"],
+        "Already committed checked package stopped matching the original query after receipt loss");
+    ensure!(writer.write("lost-receipt-after-commit",&checked,|_|Ok(())).is_err()
+        &&crate::knowledge_handles::read(&committed)?==disk,"Retry after lost receipt replaced committed output");
+    writer.assert_no_stage()?;
+    println!("PASS deliberately lost post-commit acknowledgment reports committed; exact checked readback/query persists and retry cannot overwrite");
     Ok(())
 }

@@ -163,4 +163,4 @@ pub(crate) fn read(root:&Path) -> Result<BTreeMap<String,Vec<u8>>> {
 
 #[cfg(all(test,windows))]
 #[path = "hardened_export_tests.rs"]
-mod hardened_export_tests;
+pub(crate) mod hardened_export_tests;

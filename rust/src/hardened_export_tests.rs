@@ -177,7 +177,7 @@ fn rename_without_replacement(stage:&File,target:&Path)->Result<()>{
 }
 
 #[derive(Clone,Copy)]
-enum Phase{Member(usize),BeforePublish}
+pub(crate) enum Phase{Member(usize),BeforePublish,Committed}
 struct Receipt{path:PathBuf,key:FileId}
 fn publish(parent:&Parent,leaf:&str,package:&crate::knowledge_envelope::ValidatedPackage,
            mut on_stage:impl FnMut(Phase)->Result<()>)->Result<Receipt>{
@@ -216,6 +216,7 @@ fn publish(parent:&Parent,leaf:&str,package:&crate::knowledge_envelope::Validate
     }
     // Commit is irrevocable here. If the post-commit identity check cannot
     // be made, report it honestly and do not remove the named result.
+    on_stage(Phase::Committed).context("Publication committed; late receipt acknowledgment failed")?;
     let published=OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES).share_mode(FILE_SHARE_READ|FILE_SHARE_DELETE)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS|FILE_FLAG_OPEN_REPARSE_POINT).open(&target)
         .context("Publication committed; final identity could not be reopened")?;
@@ -223,6 +224,32 @@ fn publish(parent:&Parent,leaf:&str,package:&crate::knowledge_envelope::Validate
     ensure!(id(&found)==stage.key&&super::name(&published)?==expected&&found.dwFileAttributes&FILE_ATTRIBUTE_REPARSE_POINT==0,
         "Publication committed; matching final identity could not be confirmed");
     Ok(Receipt{path:target,key:stage.key})
+}
+// Available only in cfg(test), and only from a runner area that the test
+// created, never from a user or a public CLI operation.
+pub(crate) struct ScratchPublisher(Parent);
+impl ScratchPublisher{
+    pub(crate) fn new(area:&crate::knowledge_artifact_tests::RunnerArea,child:&str)->Result<Self>{
+        let owned=area.child(child)?;
+        fs::create_dir(&owned)?;
+        Ok(Self(Parent::open(&owned)?))
+    }
+    pub(crate) fn child(&self,name:&str)->Result<PathBuf>{self.0.leaf(name)}
+    pub(crate) fn write(
+        &self,name:&str,checked:&crate::knowledge_envelope::ValidatedPackage,hook:impl FnMut(Phase)->Result<()>,
+    )->Result<PathBuf>{
+        let receipt=publish(&self.0,name,checked,hook)?;
+        let current=super::open_directory(&receipt.path)?;
+        ensure!(id(&super::identity(&current)?)==receipt.key,
+            "Publication committed; post-return file identity could not be confirmed");
+        Ok(receipt.path)
+    }
+    pub(crate) fn assert_no_stage(&self)->Result<()>{
+        self.0.check()?;
+        ensure!(!fs::read_dir(&self.0.input)?.any(|entry|entry.map_or(true,|e|
+            e.file_name().to_string_lossy().starts_with("stage-"))),"A private staged fixture remained");
+        Ok(())
+    }
 }
 fn accepted(oracle:&Value)->Result<crate::knowledge_envelope::ValidatedPackage>{
     crate::knowledge_envelope::validated(&crate::knowledge_envelope::bytes(&oracle["package"])?)
