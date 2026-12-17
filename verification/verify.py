@@ -1,7 +1,9 @@
 """Compare the shipped EXE with the original NVlabs library. Run using .venv/Scripts/python.exe -IB."""
 from pathlib import Path
 from tempfile import TemporaryDirectory
-import json, hashlib, subprocess, sys
+import ctypes, hashlib, json, os, re, shutil, subprocess, sys, threading
+
+import win32api, win32con, win32job
 
 here = Path(__file__).resolve().parent
 app = here.parent
@@ -13,6 +15,108 @@ sys.path.insert(0, str(engine.parent))
 from nanolize.analysis import inspect_repository
 from nanolize.capabilities import discover_capabilities, plan_capabilities
 from nanolize.viewer import write_capability_view, render_page, _human_payload
+
+# The native app must not depend on or launch Python. Run it with Python removed
+# from PATH (Git stays available for git_head) and audit its process tree.
+PYTHON_FREE_ENV = {k: v for k, v in os.environ.items() if not k.upper().startswith("PYTHON")}
+PYTHON_FREE_ENV.update({
+    "PATH": r"C:\Program Files\Git\cmd;C:\Windows\System32;C:\Windows",
+    "PYTHONHOME": r"C:\__nanolize_no_python__",
+    "PYTHONPATH": r"C:\__nanolize_no_python__",
+    "PYTHONDONTWRITEBYTECODE": "1",
+    "PYTHONNOUSERSITE": "1",
+})
+PROCESS_AUDIT = []
+
+class _ProcessEntry32W(ctypes.Structure):
+    _fields_ = [
+        ("dwSize", ctypes.c_uint32), ("cntUsage", ctypes.c_uint32),
+        ("th32ProcessID", ctypes.c_uint32),
+        ("th32DefaultHeapID", ctypes.c_void_p), ("th32ModuleID", ctypes.c_uint32),
+        ("cntThreads", ctypes.c_uint32), ("th32ParentProcessID", ctypes.c_uint32),
+        ("pcPriClassBase", ctypes.c_int32), ("dwFlags", ctypes.c_uint32),
+        ("szExeFile", ctypes.c_wchar * 260),
+    ]
+
+_kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+_kernel32.CreateToolhelp32Snapshot.argtypes = [ctypes.c_uint32, ctypes.c_uint32]
+_kernel32.CreateToolhelp32Snapshot.restype = ctypes.c_void_p
+_kernel32.Process32FirstW.argtypes = [ctypes.c_void_p, ctypes.POINTER(_ProcessEntry32W)]
+_kernel32.Process32FirstW.restype = ctypes.c_int
+_kernel32.Process32NextW.argtypes = [ctypes.c_void_p, ctypes.POINTER(_ProcessEntry32W)]
+_kernel32.Process32NextW.restype = ctypes.c_int
+_kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+_kernel32.CloseHandle.restype = ctypes.c_int
+_PYTHON_NAME = re.compile(r"^(python(w|\d+(\.\d+)*)?|py|pyw)(\.exe)?$", re.I)
+
+def _descendants(root_pid):
+    snapshot = _kernel32.CreateToolhelp32Snapshot(0x2, 0)
+    if not snapshot or snapshot == ctypes.c_void_p(-1).value:
+        return set()
+    try:
+        rows = {}
+        entry = _ProcessEntry32W()
+        entry.dwSize = ctypes.sizeof(entry)
+        ok = _kernel32.Process32FirstW(snapshot, ctypes.byref(entry))
+        while ok:
+            rows[entry.th32ProcessID] = (entry.th32ParentProcessID, entry.szExeFile)
+            ok = _kernel32.Process32NextW(snapshot, ctypes.byref(entry))
+        tree = {root_pid}
+        changed = True
+        while changed:
+            changed = False
+            for pid, (parent, _) in rows.items():
+                if pid not in tree and parent in tree:
+                    tree.add(pid); changed = True
+        return {rows[pid][1] for pid in tree if pid in rows and pid != root_pid}
+    finally:
+        _kernel32.CloseHandle(snapshot)
+
+def run_native(args, data, timeout=180):
+    job = win32job.CreateJobObject(None, "")
+    children = set()
+    stop = threading.Event()
+    lock = threading.Lock()
+    process = subprocess.Popen(
+        [str(exe), *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE, env=PYTHON_FREE_ENV,
+        creationflags=subprocess.CREATE_NO_WINDOW,
+    )
+    try:
+        handle = win32api.OpenProcess(win32con.PROCESS_SET_QUOTA | win32con.PROCESS_TERMINATE, False, process.pid)
+        try:
+            win32job.AssignProcessToJobObject(job, handle)
+        finally:
+            handle.Close()
+        def watch():
+            while not stop.is_set():
+                names = _descendants(process.pid)
+                with lock:
+                    children.update(names)
+                stop.wait(0.002)
+        monitor = threading.Thread(target=watch, daemon=True)
+        monitor.start()
+        try:
+            stdout, stderr = process.communicate(data, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.communicate()
+            raise
+        finally:
+            stop.set()
+            monitor.join(timeout=2)
+        accounting = win32job.QueryInformationJobObject(job, win32job.JobObjectBasicAccountingInformation)
+        total_processes = accounting["TotalProcesses"]
+        with lock:
+            observed = sorted(children)
+        bad = sorted(name for name in observed if _PYTHON_NAME.match(name))
+        PROCESS_AUDIT.append({"action": args, "children": observed,
+                              "total_processes": total_processes, "python": bad})
+        if bad:
+            raise AssertionError("Native executable launched Python: " + ", ".join(bad))
+        return subprocess.CompletedProcess([str(exe), *args], process.returncode, stdout, stderr)
+    finally:
+        job.Close()
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()
@@ -27,13 +131,19 @@ def compare(name, expected, actual):
     left = digest(canonical(expected))
     right = digest(canonical(actual))
     if left != right:
-        raise AssertionError(f"{name} failed, expected {left}, got {right}")
+        detail = ""
+        if isinstance(expected, str) and isinstance(actual, str):
+            a, b = expected.encode("utf-8"), actual.encode("utf-8")
+            pos = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))
+            detail = f"; first byte mismatch at {pos}: expected {a[pos:pos+48]!r}, got {b[pos:pos+48]!r}"
+        elif isinstance(expected, list) and isinstance(actual, list) and len(expected) != len(actual):
+            detail = f"; list length expected {len(expected)}, got {len(actual)}"
+        raise AssertionError(f"{name} failed, expected {left}, got {right}{detail}")
     print("PASS",name,flush=True)
     tests.append({"test":name,"python_sha256":left,"app_sha256":right})
 
 def rust(action,path,fail=False,**kwargs):
-    r = subprocess.run([exe,"--json"],input=json.dumps(dict(action=action,path=str(path),**kwargs)).encode(),
-                       capture_output=True,timeout=180)
+    r = run_native(["--json"], json.dumps(dict(action=action,path=str(path),**kwargs)).encode())
     if fail:
         if r.returncode != 1 or not r.stderr.strip():
             raise AssertionError("Expected a validation error")
@@ -123,7 +233,16 @@ def check():
       "exe_sha256":digest(exe.read_bytes()),"passed":len(tests),"self_metrics":stats["metrics"],
       "python_source_lines":sum(v["lines"] for k,v in discovery["inventory"].items() if k.endswith(".py")),
       "source_extensions":stats["source_extensions"],"candidate_count":stats["candidate_count"],
-      "edges":stats["python_import_edges"],"tests":tests}
+      "edges":stats["python_import_edges"],"tests":tests,
+      "comparison_scope":{"self_scan_limit":100,"self_scan_candidates_compared_individually":100,
+        "self_scan_candidates_total":stats["candidate_count"],
+        "json_arrays_order_preserved":True,"html_byte_for_byte":True},
+      "python_fallback":"disabled",
+      "python_in_path":any(shutil.which(n, path=PYTHON_FREE_ENV["PATH"]) for n in ("python","python3","pythonw","py")),
+      "observed_child_processes":sorted({n for a in PROCESS_AUDIT for n in a["children"]}),
+      "process_tree_python_launches":sum(len(a["python"]) for a in PROCESS_AUDIT),
+      "max_job_processes":max(a["total_processes"] for a in PROCESS_AUDIT),
+      "native_invocations":len(PROCESS_AUDIT),"process_audit":PROCESS_AUDIT}
 
 if __name__=="__main__":
     report=check()
