@@ -22,6 +22,8 @@ mod node;
 mod planner;
 mod read_only_cli;
 mod strict_records;
+#[cfg(test)]
+mod knowledge_artifact_tests;
 #[cfg(any(test, all(windows, feature="native-knowledge-cli")))]
 mod knowledge_envelope;
 #[cfg(test)]
