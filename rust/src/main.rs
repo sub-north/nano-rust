@@ -13,12 +13,13 @@ mod native_tests;
 mod node;
 mod planner;
 mod read_only_cli;
+mod strict_records;
 use anyhow::Result;
 use serde_json::Value;
 
 fn request() -> Result<()> {
     let app = engine::app_dir()?;
-    let data: Value = serde_json::from_reader(std::io::stdin().lock())?;
+    let data: Value = strict_records::read(std::io::stdin().lock(), strict_records::MAX_REQUEST_BYTES)?;
     let action = data["action"].as_str().unwrap_or_default().to_owned();
     let output = engine::operate(&app, &action, data)?;
     serde_json::to_writer(std::io::stdout().lock(), &output)?;

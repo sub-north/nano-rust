@@ -38,6 +38,16 @@ supports automatic entrypoints and explicit inventoried Python paths. The latter
 The comparison harness exercises these commands using the published upstream example and
 Nanolize source in addition to inspecting the existing JSON protocol.
 
+## Strict native record parser
+
+The stdin JSON request path rejects duplicate object keys (including keys equal after JSON escape decoding),
+non-finite numbers, trailing documents, input over 32 MiB, and a depth over 96. It returns no scanner
+result for a malformed envelope. The gate exercises the real executable, including a genuine upstream
+example inspection after the parser change.
+
+This is the reusable parser boundary for a future knowledge-package reader. It does not validate
+package hashes, binding, scope, disclosure policy or semantic evidence, and no package query is advertised.
+
 ## Limits of this test branch
 
 The port targets the desktop's read-only operations and all-features planner. It does not implement upstream agent execution, CLI orchestration, test runners or MCP services. The upstream viewer and its interactive scope controls remain unchanged.
