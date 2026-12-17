@@ -307,3 +307,7 @@ fn native_knowledge_text_matches_upstream_disclosure_decisions() {
 #[cfg(test)]
 #[path = "build_knowledge_tests.rs"]
 mod build_knowledge_tests;
+
+#[cfg(test)]
+#[path = "compile_knowledge_tests.rs"]
+mod compile_knowledge_tests;

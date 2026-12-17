@@ -159,7 +159,7 @@ fn normalized(library:&Value, ids:&[&Value],understanding:&Value)->Result<Value>
     Ok(output)
 }
 
-fn build(manifest:&Value,enrichment:Option<&Value>)->Result<Value>{
+pub(super) fn build(manifest:&Value,enrichment:Option<&Value>)->Result<Value>{
     bounded(manifest)?;
     let nodes=super::array(&manifest["capabilities"],500,"capabilities")?;
     let graph=nodes.iter().any(|node|node.get("surface").is_some());

@@ -17,15 +17,16 @@ def main():
     p.add_argument("--with-rule2-partition", action="store_true")
     p.add_argument("--with-saved-replay", action="store_true")
     p.add_argument("--with-replay-boundary",action="store_true")
+    p.add_argument("--with-native-knowledge-compile",action="store_true")
     args=p.parse_args()
     repo=args.repo.resolve()
     sys.path.insert(0,str(repo/"upstream/src"))
     from nanolize.capabilities import carried_paths, held_findings, plan_capabilities, replan
     from nanolize.scopes import _scopes, circles, partition
-    from nanolize.knowledge import _validated_plan
+    from nanolize.knowledge import _validated_plan, build_knowledge, compile_knowledge
     from nanolize.code_size import TOKENIZER, BINARY_ASSETS, DOCUMENT_NAMES, DOCUMENT_SUFFIXES, FREE_CATEGORIES
     from nanolize.ecosystems import ECOSYSTEMS
-    from nanolize.records import canonical
+    from nanolize.records import canonical, digest
     from nanolize.repository import SOURCE_SUFFIXES, MODULE_SUFFIXES, AGENT_DIRECTORIES
     from nanolize.rewrite import AGENT_FILES, TOP_TOOL_DIRECTORIES, TOP_TOOL_FILES
     from nanolize.rewrite_policy import author_budget
@@ -380,6 +381,78 @@ def main():
         synthetic["findings"][0]["sha256"]="0"*64
         assert _validated_plan(synthetic)["findings"][0]["sha256"]=="0"*64
         print("OBSERVED original frozen-only reader cannot identify a modified finding fingerprint without a fresh snapshot")
+    compile_cases=[]
+    compile_refusals=[]
+    if args.with_native_knowledge_compile:
+        assert args.with_saved_replay
+        def contract(key,capabilities,statement,kind="behavior",status="reviewed",evidence_ids=(),details=None):
+            return {"id":key,"capabilities":capabilities,"statement":statement,"kind":kind,"status":status,
+                    "evidence_ids":list(evidence_ids),"details":details or {}}
+        evidence=[{"id":"observed-requirements","kind":"observation","description":"An independent owner observation, not an executed verification."}]
+        enrichment={"schema_version":1,"overview":"Selected word-count semantic requirements.",
+            "evidence":evidence,
+            "contracts":[
+                contract("normalize-summary",["shared"],"The resource shared.py consumes Unicode text."),
+                contract("normalize-categories",["shared"],"The resource shared.py defines normalization categories.",kind="data"),
+                contract("normalize-interface",["shared"],"Normalization described by shared.py returns an ordered sequence.",kind="interface"),
+                contract("cross-file-record",["core"],"The resource shared.py and core.py work together."),
+                contract("mixed-output",["core","report"],"Define a stable output record for both operations."),
+                contract("word-count-details",["core"],"Return a stable dictionary and reject unsupported limits.",status="observed",
+                         evidence_ids=["observed-requirements"],details={"inputs":["A sequence of words."],"errors":["An unsupported limit is refused."],
+                            "diagnostics":["An explanation accompanies an invalid limit."],"performance":["A bounded input has a bounded observed latency."]}),
+                contract("report-reference-from-kept",["core"],"Documentation for output is described by report.py."),
+                contract("retired-report",["report"],"The optional report uses a compact layout."),
+                contract("all-output",[],"Every delivery must preserve the selected public interface.",kind="acceptance"),
+            ],
+            "relations":[{"id":"outside-required","source":"core","target":"report","kind":"required","status":"reviewed","evidence_ids":[]}]}
+        modern_carry=deepcopy(cases[2])
+        current=modern_carry["saved_plan"]
+        modern_carry.update(saved_plan=_validated_plan(replan(current,scopes=None,warnings=current["size_measurement"]["warnings"])),
+                            with_saved_replay=True)
+        for label,raw,extra in [
+            ("public Word-count scopes without enrichment",historical[0],None),
+            ("public Shapes scopes without enrichment",historical[1],None),
+            ("modern carry and manual mixed requirements",modern_carry,enrichment),
+            ("legacy carry and the same manual mixed requirements",historical[2],enrichment),
+        ]:
+            row=deepcopy(raw)
+            bare=row["saved_plan"]
+            manifest=bare["manifest"]
+            scope_plan=bare if extra is None else _validated_plan(replan(bare,manifest={**manifest,"knowledge":build_knowledge(manifest,extra)}))
+            compiled=compile_knowledge(scope_plan)
+            assert compiled["behavior_verified"] is False
+            if extra:
+                assert {item["code"] for item in compiled["blocking_issues"]}=={"mixed_scope_contract","excluded_required_relationship"}
+                assert all(item["status"]=="unknown" for item in compiled["contracts"] if item["id"].startswith("u-"))
+                assert compiled["requirement_evidence"]["core"]["input_validation"]["status"]=="evidence_available"
+                assert compiled["requirement_evidence"]["core"]["diagnostics"]["status"]=="evidence_available"
+                assert compiled["requirement_evidence"]["core"]["performance"]["status"]=="evidence_available"
+                body={item["id"]:item for item in compiled["contracts"]}
+                assert {"normalize-interface","cross-file-record","word-count-details","all-output"}<=body.keys()
+                assert "normalize-summary" not in body and "normalize-categories" not in body and "retired-report" not in body
+                assert ("report-reference-from-kept" in body)==label.startswith("modern")
+                assert any("2 records" in item["statement"] and "shared.py" in item["statement"] for item in body.values())
+                assert all(item["id"]!="observed-requirements" for item in compiled["evidence"])
+            row.update(case=label,enrichment=extra,compiled_plan=scope_plan,expected_compiled=compiled,
+                       compiled_canonical=canonical(compiled),compiled_sha=digest(compiled),compiled_plan_float_bits=all_float_bits(scope_plan))
+            compile_cases.append(row)
+            print(f"PASS original compiled package {label}; contracts={len(compiled['contracts'])}; "
+                  f"blockers={len(compiled['blocking_issues'])}; sha256={compiled['package_sha256']}")
+        for label,source,mutate,extra in [
+            ("unexplained frozen compiler input",compile_cases[0],lambda p:p.update(unknown_compiler_shape=True),None),
+            ("enrichment source binding mismatch before compilation",compile_cases[0],lambda p:None,
+             {"schema_version":1,"source_binding":{"graph_sha256":"a"*64,"content_sha256":"b"*64,"git_head":"c"*40}}),
+        ]:
+            bad=deepcopy(source)
+            mutate(bad["saved_plan"])
+            bad.update(case=label,enrichment=extra)
+            try:
+                bare=_validated_plan(bad["saved_plan"])
+                candidate=bare if extra is None else replan(bare,manifest={**bare["manifest"],"knowledge":build_knowledge(bare["manifest"],extra)})
+                compile_knowledge(candidate)
+            except ValueError as err: compile_refusals.append({**bad,"upstream_error":str(err)})
+            else: raise AssertionError("Original did not refuse altered compiler input: "+label)
+            print(f"PASS original pre-compilation refusal: {label}")
     refused=[]
     for label,carry,excluded,rate in [
         ("duplicate raw carry",["core.py","core.py"],[],50),
@@ -406,7 +479,7 @@ def main():
                 "declarations":v.declaration_suffixes,"verifier":v.verifier_files} for k,v in ECOSYSTEMS.items()}}
     args.output.parent.mkdir(parents=True,exist_ok=True)
     args.output.write_text(canonical(dict(pin="749b983b059d8ccc957b9e717709bb68a011b1b7",
-                                            cases=cases,refused=refused,saved_refusals=tampered,invalid_checks=invalid_checks,graph_refusals=graph_refusals,historical=historical,replay_refusals=replay_refusals,replay_boundary=replay_boundary,rules=rules))+"\n",encoding="utf-8")
+                                            cases=cases,refused=refused,saved_refusals=tampered,invalid_checks=invalid_checks,graph_refusals=graph_refusals,historical=historical,replay_refusals=replay_refusals,replay_boundary=replay_boundary,compile_cases=compile_cases,compile_refusals=compile_refusals,rules=rules))+"\n",encoding="utf-8")
 
 if __name__=="__main__":
     main()
