@@ -14,15 +14,34 @@
 //! contract: `runtime` (Python provenance guard declaration), `env_allowlist`, `env`, `gpus`,
 //! `network`, `sandbox`, `scenario`, `assets`, `caches`, and `dependencies`, alongside the
 //! manifest metadata fields `role`, `capabilities`, `test_nodes`, and `adapts`.
-//! `run_check` applies a check's own `env` and `env_allowlist` to the child environment.
+//!
+//! Enforcement applied by `run_check` on this native host:
+//! - `env` / `env_allowlist`: inherited environment filtered, check overrides applied, and
+//!   verifier-internal variables removed even if a check tries to set them.
+//! - `gpus`: a check requesting GPUs is refused with `execution_failed` when the host probe
+//!   (nvidia-smi or `NANOLIZE_HOST_GPUS`) reports fewer GPUs than requested; no GPU device
+//!   isolation is applied when it proceeds.
+//! - `network: false`: refused with `execution_failed`; this native verifier has no OS network
+//!   isolation namespace, so it will not claim unconfined execution has no network.
+//! - `sandbox`: `"none"` runs directly. The default/requested `bwrap` sandbox is detected via
+//!   PATH, but native bwrap wrapping is not implemented: by default the check runs directly
+//!   with an explicit `enforcement_notices` entry, and `RunOptions::with_strict_sandbox(true)`
+//!   refuses to run instead. No OS confinement is claimed.
+//! - `dependencies`: entries are validated and their source directories copied into a private
+//!   per-run temporary directory (`prepare_dependencies`) before execution; they are not bind
+//!   mounted into the working tree (no sandbox layer yet). An invalid/missing source refuses
+//!   execution with `execution_failed`.
+//! - `runtime`: a preflight guard validates that `argv[0]` names a Python interpreter, scans
+//!   the declared `allowed_roots` (bounded) for native extension artifacts under
+//!   `forbid_native_modules` and refuses execution when one is found, and records whether the
+//!   declared modules were seen. There is no in-process import interception/sitecustomize hook.
+//! - `assets` / `caches`: validated and preserved only; not enforced by this layer.
+//! - `scenario`: validated shape only; the compiled/scenario runner is not ported.
 //!
 //! Still to wire in later layers: manifest capability-id membership, filesystem validation
-//! of `test_nodes` paths and inputs, JUnit/scenario/compiled runners, runtime provenance
-//! auditing (the `runtime` guard is validated and preserved, not yet injected into child
-//! processes), dependency lending, confinement/sandboxing (`sandbox`/`network`/`assets`/
-//! `caches`/`dependencies` are validated and preserved, not yet enforced by an OS sandbox),
-//! process-group/descendant tree termination, baseline compare/verify records, job-tool
-//! integration, and CLI/MCP entrypoint wiring.
+//! of `test_nodes` paths and inputs, JUnit/scenario/compiled runners, real runtime provenance
+//! auditing (import interception), OS confinement/sandboxing, and process-group/descendant
+//! tree termination.
 
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value, json};
@@ -31,12 +50,12 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io::{self, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const MAX_OUTPUT_BYTES: usize = 256 * 1024;
 pub const MAX_CHECK_TIMEOUT: f64 = 3600.0;
@@ -1336,6 +1355,9 @@ pub struct RunResult {
     pub stdout: StreamCapture,
     pub stderr: StreamCapture,
     pub error: Option<String>,
+    /// Explicit notes about enforcement limits applied to this run (for example a sandbox
+    /// fallback, dependency staging, or preflight runtime-guard notices). Empty when none.
+    pub enforcement_notices: Vec<String>,
 }
 
 impl RunResult {
@@ -1369,6 +1391,12 @@ impl RunResult {
         if let Some(error) = &self.error {
             map.insert("error".to_string(), json!(error));
         }
+        if !self.enforcement_notices.is_empty() {
+            map.insert(
+                "enforcement_notices".to_string(),
+                json!(self.enforcement_notices),
+            );
+        }
         Value::Object(map)
     }
 }
@@ -1391,6 +1419,15 @@ pub struct RunOptions {
     /// Environment overrides applied after the inherited/allowlisted environment.
     pub env: BTreeMap<String, String>,
     pub exit_grace: Duration,
+    /// Host GPU count used for the `gpus` preflight. `None` probes `NANOLIZE_HOST_GPUS` and
+    /// then `nvidia-smi`; tests and callers may supply a known count.
+    pub available_gpus: Option<u32>,
+    /// Whether bwrap confinement is available. `None` probes PATH for `bwrap`; callers/tests
+    /// may override it.
+    pub bwrap_available: Option<bool>,
+    /// When true, a check requesting the default `bwrap` sandbox is refused with
+    /// `execution_failed` instead of running directly with an enforcement notice.
+    pub strict_sandbox: bool,
 }
 
 impl Default for RunOptions {
@@ -1404,6 +1441,9 @@ impl Default for RunOptions {
             env_allowlist: None,
             env: BTreeMap::new(),
             exit_grace: Duration::from_secs_f64(EXIT_GRACE_SECONDS),
+            available_gpus: None,
+            bwrap_available: None,
+            strict_sandbox: false,
         }
     }
 }
@@ -1457,6 +1497,24 @@ impl RunOptions {
 
     pub fn with_exit_grace(mut self, exit_grace: Duration) -> Self {
         self.exit_grace = exit_grace;
+        self
+    }
+
+    /// Supply a known host GPU count for `gpus` enforcement instead of probing the host.
+    pub fn with_available_gpus(mut self, available_gpus: u32) -> Self {
+        self.available_gpus = Some(available_gpus);
+        self
+    }
+
+    /// Supply whether bwrap exists on the host instead of probing PATH.
+    pub fn with_bwrap_available(mut self, bwrap_available: bool) -> Self {
+        self.bwrap_available = Some(bwrap_available);
+        self
+    }
+
+    /// Refuse checks requesting the default `bwrap` sandbox when confinement cannot be applied.
+    pub fn with_strict_sandbox(mut self, strict_sandbox: bool) -> Self {
+        self.strict_sandbox = strict_sandbox;
         self
     }
 }
@@ -1566,7 +1624,13 @@ fn execution_failed_result(duration: Duration, message: String) -> RunResult {
         stdout: StreamCapture::empty(),
         stderr: StreamCapture::empty(),
         error: Some(message),
+        enforcement_notices: Vec::new(),
     }
+}
+
+/// A preflight refusal: the command was not spawned because an enforced constraint failed.
+fn refusal_result(message: impl Into<String>) -> RunResult {
+    execution_failed_result(Duration::ZERO, message.into())
 }
 
 /// Run an explicit argv directly (never through a shell) with bounded capture and timeout.
@@ -1597,11 +1661,12 @@ pub fn run_command(argv: &[String], options: &RunOptions) -> RunResult {
             }
         }
     }
-    for name in VERIFIER_ENV_NAMES {
-        command.env_remove(name);
-    }
     for (name, value) in &options.env {
         command.env(name, value);
+    }
+    // Verifier-internal variables are never inherited and cannot be set by a check's env.
+    for name in VERIFIER_ENV_NAMES {
+        command.env_remove(name);
     }
 
     let started = Instant::now();
@@ -1811,7 +1876,582 @@ pub fn run_command(argv: &[String], options: &RunOptions) -> RunResult {
         stdout: StreamCapture::from_parts(snapshot.stdout, snapshot.stdout_observed),
         stderr: StreamCapture::from_parts(snapshot.stderr, snapshot.stderr_observed),
         error: wait_error,
+        enforcement_notices: Vec::new(),
     }
+}
+
+// ---------------------------------------------------------------------------
+// Enforcement helpers: host probes, dependency lending, runtime guard preflight
+// ---------------------------------------------------------------------------
+
+/// Result of probing host GPUs for a `gpus` check declaration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostGpuInfo {
+    pub count: u32,
+    pub devices: Vec<String>,
+    /// How the count was obtained (`environment:NANOLIZE_HOST_GPUS`, `nvidia-smi`, or why it
+    /// could not be probed).
+    pub probe: String,
+}
+
+/// Parse `NANOLIZE_HOST_GPUS` when an operator wants to override device detection.
+fn env_gpu_override() -> Option<u32> {
+    let value = std::env::var("NANOLIZE_HOST_GPUS").ok()?;
+    value.trim().parse::<u32>().ok()
+}
+
+/// Run a small bounded probe command and return its stdout when it exits successfully in time.
+fn probe_command_output(program: &str, args: &[&str], timeout: Duration) -> Option<String> {
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut stdout = child.stdout.take()?;
+    let reader = thread::spawn(move || {
+        let mut buffer = Vec::new();
+        let mut chunk = [0u8; 4096];
+        loop {
+            match stdout.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(count) => {
+                    if buffer.len() < 64 * 1024 {
+                        let take = count.min(64 * 1024 - buffer.len());
+                        buffer.extend_from_slice(&chunk[..take]);
+                    }
+                    if buffer.len() >= 64 * 1024 {
+                        break;
+                    }
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            }
+        }
+        buffer
+    });
+    let deadline = Instant::now() + timeout;
+    let mut success = false;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                success = status.success();
+                break;
+            }
+            Ok(None) => {}
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break;
+            }
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    let data = reader.join().unwrap_or_default();
+    if success {
+        Some(String::from_utf8_lossy(&data).into_owned())
+    } else {
+        None
+    }
+}
+
+/// Probe the host GPU inventory. Honors `NANOLIZE_HOST_GPUS` when it parses as an unsigned
+/// integer; otherwise asks `nvidia-smi` (bounded to 5 seconds) and reports device names.
+/// A failed probe means zero available NVIDIA GPUs; non-NVIDIA accelerators are not probed.
+pub fn detect_host_gpus() -> HostGpuInfo {
+    if let Some(count) = env_gpu_override() {
+        return HostGpuInfo {
+            count,
+            devices: Vec::new(),
+            probe: "environment:NANOLIZE_HOST_GPUS".to_string(),
+        };
+    }
+    let args = ["--query-gpu=name", "--format=csv,noheader"];
+    let output = probe_command_output("nvidia-smi", &args, Duration::from_secs(5))
+        .or_else(|| probe_command_output("nvidia-smi.exe", &args, Duration::from_secs(5)));
+    match output {
+        Some(text) => {
+            let devices: Vec<String> = text
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .map(str::to_string)
+                .collect();
+            HostGpuInfo {
+                count: devices.len() as u32,
+                devices,
+                probe: "nvidia-smi".to_string(),
+            }
+        }
+        None => HostGpuInfo {
+            count: 0,
+            devices: Vec::new(),
+            probe: "nvidia-smi unavailable".to_string(),
+        },
+    }
+}
+
+/// Locate a `bwrap` executable on PATH, if any. Native wrapping is not implemented yet; this
+/// probe only distinguishes an unavailable sandbox from an unimplemented one.
+pub fn detect_bwrap() -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    for directory in std::env::split_paths(&path) {
+        for name in if cfg!(windows) {
+            ["bwrap.exe", "bwrap"].as_slice()
+        } else {
+            ["bwrap"].as_slice()
+        } {
+            let candidate = directory.join(name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+/// One dependency directory copied into the per-run staging root.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LentDependency {
+    /// Repository-relative path the check expects the directory at (for example `node_modules`).
+    pub path: String,
+    /// Absolute source directory from `DependencyEntry.directory`.
+    pub source: PathBuf,
+    /// Copied directory inside the private staging root.
+    pub staged: PathBuf,
+}
+
+/// Per-run private copy of a check's lent dependency directories. Dropping it removes the
+/// staging root. This validates and copies; it does not bind-mount into a working tree.
+#[derive(Debug)]
+pub struct LentDependencies {
+    root: PathBuf,
+    entries: Vec<LentDependency>,
+}
+
+impl LentDependencies {
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn entries(&self) -> &[LentDependency] {
+        &self.entries
+    }
+}
+
+impl Drop for LentDependencies {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+static DEPENDENCY_LEND_COUNTER: AtomicU64 = AtomicU64::new(0);
+const MAX_LEND_ENTRIES: usize = 200_000;
+const MAX_LEND_DEPTH: usize = 64;
+
+fn copy_dependency_tree(
+    source: &Path,
+    target: &Path,
+    depth: usize,
+    count: &mut usize,
+) -> Result<(), CheckError> {
+    if depth > MAX_LEND_DEPTH {
+        return Err(CheckError::new(format!(
+            "dependency directory is nested too deeply: {}",
+            source.display()
+        )));
+    }
+    let meta = std::fs::symlink_metadata(source).map_err(|error| {
+        CheckError::new(format!(
+            "Cannot read dependency directory {}: {error}",
+            source.display()
+        ))
+    })?;
+    if meta.file_type().is_symlink() {
+        return Err(CheckError::new(format!(
+            "dependency directory contains a symbolic link: {}",
+            source.display()
+        )));
+    }
+    if meta.is_dir() {
+        std::fs::create_dir_all(target).map_err(|error| {
+            CheckError::new(format!(
+                "Cannot create staged dependency directory {}: {error}",
+                target.display()
+            ))
+        })?;
+        let entries = std::fs::read_dir(source).map_err(|error| {
+            CheckError::new(format!(
+                "Cannot read dependency directory {}: {error}",
+                source.display()
+            ))
+        })?;
+        for entry in entries {
+            let entry = entry.map_err(|error| {
+                CheckError::new(format!(
+                    "Cannot read dependency directory {}: {error}",
+                    source.display()
+                ))
+            })?;
+            *count += 1;
+            if *count > MAX_LEND_ENTRIES {
+                return Err(CheckError::new(format!(
+                    "dependency directory holds more than {MAX_LEND_ENTRIES} entries: {}",
+                    source.display()
+                )));
+            }
+            copy_dependency_tree(
+                &entry.path(),
+                &target.join(entry.file_name()),
+                depth + 1,
+                count,
+            )?;
+        }
+    } else if meta.is_file() {
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| {
+                CheckError::new(format!(
+                    "Cannot create staged dependency directory {}: {error}",
+                    parent.display()
+                ))
+            })?;
+        }
+        std::fs::copy(source, target).map_err(|error| {
+            CheckError::new(format!(
+                "Cannot copy dependency file {}: {error}",
+                source.display()
+            ))
+        })?;
+    } else {
+        return Err(CheckError::new(format!(
+            "dependency directory contains an unsupported file type: {}",
+            source.display()
+        )));
+    }
+    Ok(())
+}
+
+/// Validate `dependencies` entries and copy each source directory into a unique private
+/// temporary staging directory (`<temp>/subnano-deps-<pid>-<nanos>-<n>/<entry.path>`).
+///
+/// Errors when an entry is malformed, its source is missing/not a directory/is a symlink, or
+/// a nested symlink, unsupported file type, depth limit, or entry-count limit is hit. The
+/// staging directory is removed when the returned guard is dropped.
+pub fn prepare_dependencies(entries: &[DependencyEntry]) -> Result<LentDependencies, CheckError> {
+    validate_dependencies(entries)?;
+    if entries.is_empty() {
+        return Err(CheckError::new(
+            "dependencies must contain at least one entry to prepare",
+        ));
+    }
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    let sequence = DEPENDENCY_LEND_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let root = std::env::temp_dir().join(format!(
+        "subnano-deps-{}-{nanos}-{sequence}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&root).map_err(|error| {
+        CheckError::new(format!(
+            "Cannot create dependency staging directory {}: {error}",
+            root.display()
+        ))
+    })?;
+    let prepared: Result<Vec<LentDependency>, CheckError> = (|| {
+        let mut lent = Vec::with_capacity(entries.len());
+        let mut count = 0usize;
+        for entry in entries {
+            let source = PathBuf::from(&entry.directory);
+            let meta = std::fs::symlink_metadata(&source).map_err(|_| {
+                CheckError::new(format!(
+                    "dependency directory does not exist or is not a directory: {}",
+                    entry.directory
+                ))
+            })?;
+            if meta.file_type().is_symlink() {
+                return Err(CheckError::new(format!(
+                    "dependency directory must not be a symbolic link: {}",
+                    entry.directory
+                )));
+            }
+            if !meta.is_dir() {
+                return Err(CheckError::new(format!(
+                    "dependency directory does not exist or is not a directory: {}",
+                    entry.directory
+                )));
+            }
+            let mut staged = root.clone();
+            for segment in entry.path.split('/') {
+                if segment.is_empty() || segment == "." || segment == ".." || segment == ".git" {
+                    return Err(CheckError::new(format!(
+                        "dependencies entry path is not safe: {}",
+                        entry.path
+                    )));
+                }
+                staged.push(segment);
+            }
+            copy_dependency_tree(&source, &staged, 0, &mut count)?;
+            lent.push(LentDependency {
+                path: entry.path.clone(),
+                source,
+                staged,
+            });
+        }
+        Ok(lent)
+    })();
+    match prepared {
+        Ok(lent) => Ok(LentDependencies { root, entries: lent }),
+        Err(error) => {
+            let _ = std::fs::remove_dir_all(&root);
+            Err(error)
+        }
+    }
+}
+
+/// Whether `program` names a Python interpreter command: `py`, or `python` optionally followed
+/// by a version (`python3`, `python3.11`), case-insensitively, with an optional `.exe` suffix.
+pub fn is_python_interpreter(program: &str) -> bool {
+    let name = Path::new(program)
+        .file_name()
+        .map(|name| name.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    let name = name.strip_suffix(".exe").unwrap_or(&name);
+    if name == "py" {
+        return true;
+    }
+    match name.strip_prefix("python") {
+        Some(rest) => {
+            rest.is_empty()
+                || (rest
+                    .chars()
+                    .all(|ch| ch.is_ascii_digit() || ch == '.')
+                    && !rest.ends_with('.'))
+        }
+        None => false,
+    }
+}
+
+/// Result of the preflight runtime provenance guard scan (no in-process import interception).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuntimeAuditReport {
+    pub interpreter: String,
+    pub files_scanned: u64,
+    pub modules_present: BTreeMap<String, bool>,
+    pub forbidden_found: Vec<String>,
+    pub limited: bool,
+    pub notices: Vec<String>,
+}
+
+const MAX_RUNTIME_SCAN_FILES: usize = 20_000;
+const MAX_RUNTIME_SCAN_DEPTH: usize = 24;
+
+struct RuntimeScanState<'a> {
+    modules: &'a [String],
+    modules_present: BTreeMap<String, bool>,
+    forbidden: &'a [String],
+    forbidden_found: Vec<String>,
+    files_scanned: u64,
+    limited: bool,
+    notices: Vec<String>,
+}
+
+impl RuntimeScanState<'_> {
+    fn mark_modules(&mut self, relative: &str) {
+        for module in self.modules {
+            let module_path = module.replace('.', "/");
+            if relative == format!("{module_path}.py")
+                || relative.starts_with(&format!("{module_path}/"))
+            {
+                if let Some(flag) = self.modules_present.get_mut(module) {
+                    *flag = true;
+                }
+            }
+        }
+    }
+
+    fn check_native_extension(&mut self, relative: &str) {
+        let mut parts: Vec<&str> = relative.split('/').collect();
+        let Some(file) = parts.pop() else {
+            return;
+        };
+        let stem = if let Some(stem) = file.strip_suffix(".pyd") {
+            stem
+        } else if let Some(stem) = file.strip_suffix(".so") {
+            stem
+        } else {
+            return;
+        };
+        let base = stem.split('.').next().unwrap_or("");
+        if base.is_empty() {
+            return;
+        }
+        if base != "__init__" {
+            parts.push(base);
+        }
+        if parts.is_empty() {
+            return;
+        }
+        let dotted = parts.join(".");
+        for forbidden in self.forbidden {
+            if dotted == *forbidden || dotted.starts_with(&format!("{forbidden}.")) {
+                let entry = format!("{relative} ({dotted})");
+                if !self.forbidden_found.contains(&entry) {
+                    self.forbidden_found.push(entry);
+                }
+            }
+        }
+    }
+
+    fn walk(&mut self, directory: &Path, prefix: &str, depth: usize) -> Result<(), CheckError> {
+        if depth > MAX_RUNTIME_SCAN_DEPTH {
+            if !self.limited {
+                self.limited = true;
+                self.notices.push(format!(
+                    "runtime guard scan stopped at depth limit {MAX_RUNTIME_SCAN_DEPTH}"
+                ));
+            }
+            return Ok(());
+        }
+        let entries = std::fs::read_dir(directory).map_err(|error| {
+            CheckError::new(format!(
+                "Cannot scan runtime allowed root directory {}: {error}",
+                directory.display()
+            ))
+        })?;
+        for entry in entries {
+            if self.limited {
+                return Ok(());
+            }
+            let entry = entry.map_err(|error| {
+                CheckError::new(format!(
+                    "Cannot scan runtime allowed root directory {}: {error}",
+                    directory.display()
+                ))
+            })?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let relative = if prefix.is_empty() {
+                name
+            } else {
+                format!("{prefix}/{name}")
+            };
+            let meta = std::fs::symlink_metadata(entry.path()).map_err(|error| {
+                CheckError::new(format!(
+                    "Cannot inspect runtime guard entry {}: {error}",
+                    entry.path().display()
+                ))
+            })?;
+            if meta.file_type().is_symlink() {
+                self.notices.push(format!(
+                    "runtime guard scan skipped symbolic link: {relative}"
+                ));
+                continue;
+            }
+            if meta.is_dir() {
+                self.walk(&entry.path(), &relative, depth + 1)?;
+            } else if meta.is_file() {
+                self.files_scanned += 1;
+                if self.files_scanned as usize > MAX_RUNTIME_SCAN_FILES {
+                    self.limited = true;
+                    self.notices.push(format!(
+                        "runtime guard scan truncated after {MAX_RUNTIME_SCAN_FILES} files"
+                    ));
+                    return Ok(());
+                }
+                self.mark_modules(&relative);
+                self.check_native_extension(&relative);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Preflight runtime provenance guard: check that the check's command is a Python interpreter,
+/// then scan each declared allowed root (bounded to 20,000 files and depth 24) for native
+/// extension artifacts matching `forbid_native_modules` and record whether declared modules
+/// appear as Python sources. This is a preflight filesystem check; it does not hook Python's
+/// import machinery at runtime.
+pub fn audit_runtime_guard(
+    check: &CheckDefinition,
+    runtime: &RuntimeGuard,
+    cwd: &Path,
+) -> Result<RuntimeAuditReport, CheckError> {
+    validate_runtime_guard(runtime)?;
+    let interpreter = check.argv.first().cloned().unwrap_or_default();
+    if !is_python_interpreter(&interpreter) {
+        return Err(CheckError::new(format!(
+            "runtime guard requires a Python interpreter command, found {interpreter:?}"
+        )));
+    }
+    let mut state = RuntimeScanState {
+        modules: &runtime.modules,
+        modules_present: runtime
+            .modules
+            .iter()
+            .map(|module| (module.clone(), false))
+            .collect(),
+        forbidden: &runtime.forbid_native_modules,
+        forbidden_found: Vec::new(),
+        files_scanned: 0,
+        limited: false,
+        notices: Vec::new(),
+    };
+    let mut roots = Vec::with_capacity(runtime.allowed_roots.len());
+    for root in &runtime.allowed_roots {
+        let candidate = if Path::new(root).is_absolute() {
+            PathBuf::from(root)
+        } else {
+            cwd.join(root)
+        };
+        match std::fs::symlink_metadata(&candidate) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(CheckError::new(format!(
+                    "runtime allowed_root must not be a symbolic link: {root}"
+                )));
+            }
+            Ok(meta) if meta.is_dir() => roots.push(candidate),
+            _ => state.notices.push(format!(
+                "runtime allowed_root is missing or not a directory: {root}"
+            )),
+        }
+    }
+    for root in &roots {
+        state.walk(root, "", 0)?;
+        if state.limited {
+            break;
+        }
+    }
+    let missing: Vec<&String> = state
+        .modules_present
+        .iter()
+        .filter(|(_, present)| !**present)
+        .map(|(module, _)| module)
+        .collect();
+    if !missing.is_empty() {
+        state.notices.push(format!(
+            "runtime guard scan did not find declared module(s) under allowed roots: {}",
+            missing
+                .iter()
+                .map(|module| module.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    Ok(RuntimeAuditReport {
+        interpreter,
+        files_scanned: state.files_scanned,
+        modules_present: state.modules_present,
+        forbidden_found: state.forbidden_found,
+        limited: state.limited,
+        notices: state.notices,
+    })
 }
 
 /// Run a validated check definition with its own argv, stdin, timeout, compare mode, and
@@ -1821,7 +2461,92 @@ pub fn run_command(argv: &[String], options: &RunOptions) -> RunResult {
 /// its `stdin`, `timeout`, and `compare` fields are replaced by the check's validated values.
 /// A check-level `env_allowlist` replaces `options.env_allowlist`, and a check-level `env`
 /// is applied as overrides on top of `options.env` (check values win on collision).
+///
+/// Preflight enforcement (see module docs): `network: false` and insufficient `gpus` refuse
+/// execution (`execution_failed`) before spawning; the default `bwrap` sandbox runs directly
+/// with an `enforcement_notices` entry or refuses under `strict_sandbox`; `dependencies` are
+/// validated and copied to a private per-run staging directory; `runtime` runs the Python
+/// interpreter/forbidden-native preflight scan. `assets`, `caches`, and `scenario` remain
+/// validated-only.
 pub fn run_check(check: &CheckDefinition, options: &RunOptions) -> RunResult {
+    if check.network == Some(false) {
+        return refusal_result(
+            "network: false requires OS network isolation, which this native verifier does not provide; refusing to run the check unconfined",
+        );
+    }
+    if let Some(required) = check.gpus {
+        let available = options
+            .available_gpus
+            .unwrap_or_else(|| detect_host_gpus().count);
+        if required > available {
+            return refusal_result(format!(
+                "gpus: check requests {required} GPU(s), but this host provides {available}"
+            ));
+        }
+    }
+    let mut notices: Vec<String> = Vec::new();
+    if let Some(required) = check.gpus.filter(|required| *required > 0) {
+        let available = options
+            .available_gpus
+            .unwrap_or_else(|| detect_host_gpus().count);
+        notices.push(format!(
+            "gpus: check requests {required} GPU(s); host reports {available}; no GPU device isolation is applied"
+        ));
+    }
+    if check.sandbox.is_none() {
+        let bwrap_available = options
+            .bwrap_available
+            .unwrap_or_else(|| detect_bwrap().is_some());
+        if options.strict_sandbox {
+            let message = if bwrap_available {
+                "sandbox: bwrap was requested but native bwrap confinement is not implemented; strict sandbox policy refuses to run the check unconfined"
+            } else {
+                "sandbox: bwrap was requested but bwrap is unavailable on this host; strict sandbox policy refuses to run the check unconfined"
+            };
+            return refusal_result(message);
+        }
+        notices.push(if bwrap_available {
+            "sandbox: bwrap was requested but native bwrap confinement is not implemented; ran directly without OS confinement".to_string()
+        } else {
+            "sandbox: bwrap was requested but bwrap is unavailable on this host; ran directly without OS confinement".to_string()
+        });
+    }
+    let _lending = match &check.dependencies {
+        Some(entries) => match prepare_dependencies(entries) {
+            Ok(lending) => {
+                notices.push(format!(
+                    "dependencies: staged {} lent {} in a private temporary directory; not mounted into the working tree",
+                    lending.entries().len(),
+                    if lending.entries().len() == 1 {
+                        "directory"
+                    } else {
+                        "directories"
+                    }
+                ));
+                Some(lending)
+            }
+            Err(error) => {
+                return refusal_result(format!("dependencies: {}", error.message()));
+            }
+        },
+        None => None,
+    };
+    if let Some(runtime) = &check.runtime {
+        match audit_runtime_guard(check, runtime, &options.cwd) {
+            Ok(report) => {
+                if !report.forbidden_found.is_empty() {
+                    return refusal_result(format!(
+                        "runtime provenance guard refused: forbidden native module artifact(s) found: {}",
+                        report.forbidden_found.join(", ")
+                    ));
+                }
+                notices.extend(report.notices);
+            }
+            Err(error) => {
+                return refusal_result(format!("runtime: {}", error.message()));
+            }
+        }
+    }
     let mut resolved = options.clone();
     resolved.stdin = check
         .stdin
@@ -1837,7 +2562,9 @@ pub fn run_check(check: &CheckDefinition, options: &RunOptions) -> RunResult {
             resolved.env.insert(name.clone(), value.clone());
         }
     }
-    run_command(&check.argv, &resolved)
+    let mut result = run_command(&check.argv, &resolved);
+    result.enforcement_notices.extend(notices);
+    result
 }
 
 /// One repeated run's record, mirroring `verification._repeat_record`.
@@ -3065,6 +3792,7 @@ mod tests {
             stdout: StreamCapture::new(stdout.to_vec()),
             stderr: StreamCapture::new(stderr.to_vec()),
             error: None,
+            enforcement_notices: Vec::new(),
         }
     }
 
@@ -3117,5 +3845,369 @@ mod tests {
         let result = run_command(&shell_argv(script), &options);
         assert_eq!(result.status, RunStatus::Passed, "{:?}", result.error);
         assert!(result.stdout.text().contains("direct-stdin"));
+    }
+
+    #[test]
+    fn gpus_refusal_and_notice_are_enforced() {
+        let directory = temp_dir("gpus");
+        let check = parse_one(json!({
+            "name": "needs-gpus",
+            "argv": shell_argv("exit 0"),
+            "gpus": 2,
+            "sandbox": "none",
+            "timeout": 10
+        }));
+        let refused = run_check(
+            &check,
+            &RunOptions::new(&directory).with_available_gpus(0),
+        );
+        assert_eq!(refused.status, RunStatus::ExecutionFailed);
+        assert!(refused.enforcement_notices.is_empty());
+        let error = refused.error.as_deref().expect("gpu refusal message");
+        assert!(error.contains("gpus: check requests 2 GPU(s)"), "{error}");
+        assert!(error.contains("provides 0"), "{error}");
+
+        let enough = run_check(
+            &check,
+            &RunOptions::new(&directory).with_available_gpus(2),
+        );
+        assert_eq!(enough.status, RunStatus::Passed, "{:?}", enough.error);
+        assert!(enough
+            .enforcement_notices
+            .iter()
+            .any(|notice| notice.contains("requests 2 GPU(s)") && notice.contains("no GPU device isolation")));
+        let json = enough.to_json("needs-gpus");
+        assert!(json["enforcement_notices"].is_array());
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn network_false_refuses_unconfined_execution() {
+        let directory = temp_dir("network");
+        let refused = parse_one(json!({
+            "name": "offline",
+            "argv": shell_argv("exit 0"),
+            "network": false,
+            "sandbox": "none",
+            "timeout": 10
+        }));
+        let result = run_check(&refused, &RunOptions::new(&directory));
+        assert_eq!(result.status, RunStatus::ExecutionFailed);
+        assert!(result.exit_code.is_none());
+        let error = result.error.as_deref().expect("network refusal message");
+        assert!(error.contains("network: false requires OS network isolation"), "{error}");
+
+        // Default bwrap request combined with network=false is refused the same way.
+        let default_sandbox = parse_one(json!({
+            "name": "offline-bwrap",
+            "argv": shell_argv("exit 0"),
+            "network": false,
+            "timeout": 10
+        }));
+        let default_result = run_check(&default_sandbox, &RunOptions::new(&directory));
+        assert_eq!(default_result.status, RunStatus::ExecutionFailed);
+        assert!(default_result
+            .error
+            .as_deref()
+            .is_some_and(|message| message.contains("network: false")));
+
+        let allowed = parse_one(json!({
+            "name": "online",
+            "argv": shell_argv("exit 0"),
+            "network": true,
+            "sandbox": "none",
+            "timeout": 10
+        }));
+        let ok = run_check(&allowed, &RunOptions::new(&directory));
+        assert_eq!(ok.status, RunStatus::Passed, "{:?}", ok.error);
+        assert!(ok.enforcement_notices.is_empty());
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn sandbox_none_and_unavailable_bwrap_handling() {
+        let directory = temp_dir("sandbox");
+        let explicit_none = parse_one(json!({
+            "name": "direct",
+            "argv": shell_argv("exit 0"),
+            "sandbox": "none",
+            "timeout": 10
+        }));
+        let direct = run_check(
+            &explicit_none,
+            &RunOptions::new(&directory).with_bwrap_available(false),
+        );
+        assert_eq!(direct.status, RunStatus::Passed, "{:?}", direct.error);
+        assert!(direct.enforcement_notices.is_empty());
+
+        let default_bwrap = parse_one(json!({
+            "name": "defaulted",
+            "argv": shell_argv("exit 0"),
+            "timeout": 10
+        }));
+        let fallback = run_check(
+            &default_bwrap,
+            &RunOptions::new(&directory).with_bwrap_available(false),
+        );
+        assert_eq!(fallback.status, RunStatus::Passed, "{:?}", fallback.error);
+        assert!(fallback
+            .enforcement_notices
+            .iter()
+            .any(|notice| notice.contains("bwrap is unavailable") && notice.contains("ran directly")));
+
+        let strict = run_check(
+            &default_bwrap,
+            &RunOptions::new(&directory)
+                .with_bwrap_available(false)
+                .with_strict_sandbox(true),
+        );
+        assert_eq!(strict.status, RunStatus::ExecutionFailed);
+        let strict_error = strict.error.as_deref().expect("strict sandbox refusal");
+        assert!(strict_error.contains("bwrap is unavailable"), "{strict_error}");
+        assert!(strict_error.contains("strict sandbox policy"), "{strict_error}");
+
+        let available_fallback = run_check(
+            &default_bwrap,
+            &RunOptions::new(&directory).with_bwrap_available(true),
+        );
+        assert_eq!(available_fallback.status, RunStatus::Passed);
+        assert!(available_fallback
+            .enforcement_notices
+            .iter()
+            .any(|notice| notice.contains("not implemented") && notice.contains("ran directly")));
+        let available_strict = run_check(
+            &default_bwrap,
+            &RunOptions::new(&directory)
+                .with_bwrap_available(true)
+                .with_strict_sandbox(true),
+        );
+        assert_eq!(available_strict.status, RunStatus::ExecutionFailed);
+        assert!(available_strict
+            .error
+            .as_deref()
+            .is_some_and(|message| message.contains("not implemented")));
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn dependency_lending_copies_into_private_temp_and_validates() {
+        let directory = temp_dir("lending");
+        let source = directory.join("cache").join("nm");
+        std::fs::create_dir_all(source.join("pkg")).expect("create source package");
+        std::fs::write(source.join("pkg").join("index.js"), "module.exports = 1;\n")
+            .expect("write source file");
+        let absolute = source.to_string_lossy().into_owned();
+        let entries = vec![DependencyEntry {
+            path: "app/node_modules".to_string(),
+            directory: absolute.clone(),
+        }];
+        let staging_root;
+        {
+            let lent = prepare_dependencies(&entries).expect("prepare dependencies");
+            assert_eq!(lent.entries().len(), 1);
+            assert_eq!(lent.entries()[0].path, "app/node_modules");
+            assert_eq!(lent.entries()[0].source, source);
+            staging_root = lent.root().to_path_buf();
+            assert!(staging_root.starts_with(std::env::temp_dir()));
+            assert_ne!(staging_root, source);
+            let staged_file = lent.entries()[0]
+                .staged
+                .join("pkg")
+                .join("index.js");
+            assert!(staged_file.is_file());
+            assert_eq!(
+                std::fs::read_to_string(&staged_file).expect("read staged"),
+                "module.exports = 1;\n"
+            );
+            assert_eq!(
+                lent.entries()[0].staged,
+                staging_root.join("app").join("node_modules")
+            );
+        }
+        assert!(!staging_root.exists(), "staging root is removed on drop");
+
+        let missing = prepare_dependencies(&[DependencyEntry {
+            path: "node_modules".to_string(),
+            directory: directory
+                .join("does-not-exist")
+                .to_string_lossy()
+                .into_owned(),
+        }])
+        .expect_err("missing source rejected");
+        assert!(missing
+            .message()
+            .contains("dependency directory does not exist or is not a directory"));
+
+        let not_a_directory = std::fs::write(directory.join("file.txt"), "x").expect("write file");
+        let _ = not_a_directory;
+        let file_error = prepare_dependencies(&[DependencyEntry {
+            path: "node_modules".to_string(),
+            directory: directory.join("file.txt").to_string_lossy().into_owned(),
+        }])
+        .expect_err("file source rejected");
+        assert!(file_error.message().contains("not a directory"));
+
+        let check = parse_one(json!({
+            "name": "lent",
+            "argv": shell_argv("exit 0"),
+            "sandbox": "none",
+            "dependencies": [{"path": "node_modules", "directory": absolute}],
+            "timeout": 10
+        }));
+        let result = run_check(&check, &RunOptions::new(&directory));
+        assert_eq!(result.status, RunStatus::Passed, "{:?}", result.error);
+        assert!(result
+            .enforcement_notices
+            .iter()
+            .any(|notice| notice.contains("dependencies: staged 1 lent directory")));
+
+        let broken = parse_one(json!({
+            "name": "broken-lending",
+            "argv": shell_argv("exit 0"),
+            "sandbox": "none",
+            "dependencies": [{
+                "path": "node_modules",
+                "directory": directory.join("absent").to_string_lossy()
+            }],
+            "timeout": 10
+        }));
+        let broken_result = run_check(&broken, &RunOptions::new(&directory));
+        assert_eq!(broken_result.status, RunStatus::ExecutionFailed);
+        assert!(broken_result
+            .error
+            .as_deref()
+            .is_some_and(|message| message.starts_with("dependencies:")));
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn runtime_guard_preflight_checks_interpreter_and_forbidden_native() {
+        for program in [
+            "python",
+            "python3",
+            "python3.11",
+            "C:\\Python311\\python.exe",
+            "py",
+        ] {
+            assert!(is_python_interpreter(program), "{program} should be python");
+        }
+        for program in ["pytest", "cmd", "python3.", "pythonw", "python-tool"] {
+            assert!(!is_python_interpreter(program), "{program} is not python");
+        }
+
+        let directory = temp_dir("runtime-guard");
+        std::fs::create_dir_all(directory.join("pkg")).expect("create pkg");
+        std::fs::write(directory.join("pkg").join("__init__.py"), "").expect("write init");
+        let native = directory.join("pkg").join("_native.cp311-win_amd64.pyd");
+        std::fs::write(&native, b"native").expect("write native");
+        let runtime_json = json!({
+            "python": true,
+            "modules": ["pkg"],
+            "forbid_native_modules": ["pkg._native"],
+            "allowed_roots": ["."]
+        });
+        let python_check = parse_one(json!({
+            "name": "guarded",
+            "argv": ["python", "tests/test_a.py"],
+            "runtime": runtime_json,
+            "timeout": 10
+        }));
+        let report = audit_runtime_guard(
+            &python_check,
+            python_check.runtime.as_ref().expect("runtime"),
+            &directory,
+        )
+        .expect("audit runtime guard");
+        assert_eq!(report.modules_present.get("pkg"), Some(&true));
+        assert!(report.files_scanned >= 2);
+        assert_eq!(report.forbidden_found.len(), 1);
+        assert!(report.forbidden_found[0].contains("_native.cp311-win_amd64.pyd"));
+        assert!(report.forbidden_found[0].contains("pkg._native"));
+
+        // The forbidden artifact refuses execution before any command is spawned.
+        let refused = run_check(&python_check, &RunOptions::new(&directory));
+        assert_eq!(refused.status, RunStatus::ExecutionFailed);
+        let error = refused.error.as_deref().expect("runtime refusal");
+        assert!(error.contains("runtime provenance guard refused"), "{error}");
+        assert!(error.contains("pkg._native"), "{error}");
+
+        // After removing the artifact the scan records clean results, and a non-Python
+        // command is refused by the guard without spawning.
+        std::fs::remove_file(&native).expect("remove native");
+        let clean = audit_runtime_guard(
+            &python_check,
+            python_check.runtime.as_ref().expect("runtime"),
+            &directory,
+        )
+        .expect("clean audit");
+        assert!(clean.forbidden_found.is_empty());
+        assert!(!clean.limited);
+        assert_eq!(clean.modules_present.get("pkg"), Some(&true));
+
+        let non_python = parse_one(json!({
+            "name": "not-python",
+            "argv": shell_argv("exit 0"),
+            "runtime": runtime_json,
+            "timeout": 10
+        }));
+        let refused = run_check(&non_python, &RunOptions::new(&directory));
+        assert_eq!(refused.status, RunStatus::ExecutionFailed);
+        let error = refused.error.as_deref().expect("interpreter refusal");
+        assert!(error.contains("runtime guard requires a Python interpreter command"), "{error}");
+
+        let missing = parse_one(json!({
+            "name": "missing-root",
+            "argv": ["python", "tests/test_a.py"],
+            "runtime": {
+                "python": true,
+                "modules": ["pkg"],
+                "allowed_roots": ["absent-root"]
+            },
+            "timeout": 10
+        }));
+        let missing_report = audit_runtime_guard(
+            &missing,
+            missing.runtime.as_ref().expect("runtime"),
+            &directory,
+        )
+        .expect("missing root audit");
+        assert_eq!(missing_report.modules_present.get("pkg"), Some(&false));
+        assert!(missing_report
+            .notices
+            .iter()
+            .any(|notice| notice.contains("allowed_root is missing or not a directory")));
+        assert!(missing_report
+            .notices
+            .iter()
+            .any(|notice| notice.contains("did not find declared module(s)")));
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn run_check_env_cannot_override_verifier_internal_variables() {
+        let directory = temp_dir("internal-env");
+        let script = if cfg!(windows) {
+            "echo [%NANOLIZE_CHECK_SIDE%][%NANOLIZE_RUNTIME%]"
+        } else {
+            "echo \"[$NANOLIZE_CHECK_SIDE][$NANOLIZE_RUNTIME]\""
+        };
+        let check = parse_one(json!({
+            "name": "internal-env",
+            "argv": shell_argv(script),
+            "compare": "output",
+            "sandbox": "none",
+            "timeout": 10,
+            "env": {
+                "NANOLIZE_CHECK_SIDE": "leaked-side",
+                "NANOLIZE_RUNTIME": "leaked-runtime",
+                "VISIBLE_VAR": "visible"
+            }
+        }));
+        let result = run_check(&check, &RunOptions::new(&directory));
+        assert_eq!(result.status, RunStatus::Passed, "{:?}", result.error);
+        let stdout = result.stdout.text();
+        assert!(!stdout.contains("leaked-side"), "{stdout:?}");
+        assert!(!stdout.contains("leaked-runtime"), "{stdout:?}");
+        let _ = std::fs::remove_dir_all(&directory);
     }
 }

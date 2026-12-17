@@ -1,5 +1,6 @@
 mod analysis;
 mod check_scope;
+mod cli_job;
 mod cli_verify;
 mod discovery;
 mod job_tools;
@@ -74,6 +75,12 @@ fn run() -> Result<()> {
         "count-tokens" => token_count::run(rest),
         "prompts" => prompts(rest),
         "job-tools" => job_tools::catalog_json(),
+        "job-init" => cli_job::job_init(rest),
+        "job-state" => cli_job::job_state(rest),
+        "job-step" => cli_job::job_step(rest),
+        "job-run" => cli_job::job_run(rest),
+        "job-journal" => cli_job::job_journal(rest),
+        "job-artifact" => cli_job::job_artifact(rest),
         "identity" => identity(rest),
         "baseline" => cli_verify::baseline_command(rest),
         "verify" => cli_verify::verify_command(rest),

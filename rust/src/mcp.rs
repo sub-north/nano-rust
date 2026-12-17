@@ -11,14 +11,21 @@
 //!   Python MCP server's registration order (`MCP_TOOL_ORDER`).
 //! - `serve_stdio()`: serves the production registry over the process's real stdin/stdout
 //!   until EOF, reserving stdout for newline-delimited JSON-RPC responses.
-//! - Production `tools/call` dispatch: native read-only/static handlers are wired for
+//! - Production `tools/call` dispatch: native handlers are wired for 15 catalog tools.
+//!   CLI-backed through the current native executable's own Rust subcommands (explicit argv,
+//!   no shell, bounded timeout/output capture, temporary inline JSON inputs cleaned on drop):
+//!   `inspect_repository`, `discover_capabilities`, `plan_capabilities`, `audit_check_scope`,
+//!   `capture_baseline`, and `verify_repository`. In-process native handlers:
 //!   `operation_identity`, `propose_test_environment`, `query_agent_knowledge`,
-//!   `capability_preview_status`, and `execution_review_status`. Arguments are checked against
-//!   the catalog schema first; an unknown parameter is refused with the original
-//!   `name: unknown parameter ... (parameters: ...)` tool error. Every other known catalog
-//!   tool returns a normal MCP tool-error result (`isError: true`, no JSON-RPC error) with text
-//!   saying the tool is not yet wired in this native Rust MCP server, so calls fail fast
-//!   instead of hanging. Unknown tool names are rejected with JSON-RPC `-32602` before dispatch.
+//!   `capability_preview_status`, `stop_capability_preview`, `execution_review_status`,
+//!   `task_doctor`, `job_state`, and `job_operation` (`step` action via the deterministic
+//!   `job_runtime` runner; other actions return explicit unsupported errors naming the
+//!   unported controller/agent-runner subsystem). Arguments are checked against the catalog
+//!   schema first; an unknown parameter is refused with the original
+//!   `name: unknown parameter ... (parameters: ...)` tool error. The other 36 known catalog
+//!   tools return a normal MCP tool-error result (`isError: true`, no JSON-RPC error) naming
+//!   the unported native subsystem, so calls fail fast instead of hanging or faking success.
+//!   Unknown tool names are rejected with JSON-RPC `-32602` before dispatch.
 //! - A registry-driven `ToolRegistry` trait with an in-memory `InMemoryRegistry` and two small
 //!   placeholder example tools (`echo`, `identity`) used by the protocol tests (`example_registry`).
 //!   Those placeholders are not part of the Nanolize operation catalog.
@@ -29,11 +36,11 @@
 //!   lines produce no response.
 //!
 //! Remaining wiring for the shipping binary:
-//! - Route the other 50 catalog tools' `tools/call` handlers to the native analysis,
-//!   verification and job implementations, mapping expected `ValueError`/`OSError`/
-//!   `RuntimeError`-style failures to `ToolError` text and emitting the same
-//!   `content`/`structuredContent` shapes as the Python tools. Until then those calls return
-//!   the explicit `isError: true` "not yet wired" result described above.
+//! - Route the other 36 catalog tools' `tools/call` handlers to the native live review/job
+//!   controller, agent runner/designer, evidence store, environment preparation, codegraph,
+//!   report publishing, dashboard and process-supervisor implementations once ported. Until
+//!   then those calls return the explicit `isError: true` "not yet wired" result naming the
+//!   missing native subsystem.
 //! - Optional protocol surface not advertised today: pagination cursors on `tools/list`,
 //!   initialization-state gating, and prompts/resources capabilities. The reference server
 //!   advertises tools only.
@@ -42,6 +49,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::fmt;
 use std::io::{self, BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 pub use crate::operations::{ToolAnnotations, operation_catalog, operation_catalog_digest};
 
@@ -415,10 +427,9 @@ pub const MCP_TOOL_ORDER: [&str; 51] = [
 /// Build the production registry with all 51 catalog operations.
 ///
 /// Each `ToolSpec` carries the catalog's description, `inputSchema`, `outputSchema`, and
-/// annotations. Handlers implement the native read-only/static operations
-/// `operation_identity`, `propose_test_environment`, `query_agent_knowledge`,
-/// `capability_preview_status`, and `execution_review_status`; every other known tool returns
-/// a structured MCP tool-error result (`isError: true`) saying it is not yet wired.
+/// annotations. Handlers implement 15 native operations (see module docs); the other 36
+/// known tools return a structured MCP tool-error result (`isError: true`) naming the
+/// unported native subsystem.
 pub fn operation_registry() -> InMemoryRegistry {
     let catalog = operation_catalog();
     let mut registry = InMemoryRegistry::new();
@@ -490,6 +501,495 @@ fn argument_required_string<'a>(
     }
 }
 
+fn argument_string_default<'a>(
+    arguments: &'a Map<String, Value>,
+    name: &str,
+    default: &'a str,
+) -> Result<&'a str, ToolError> {
+    match arguments.get(name) {
+        None => Ok(default),
+        Some(Value::String(value)) => Ok(value),
+        Some(_) => Err(ToolError::new(format!(
+            "ValueError: {name} must be a string"
+        ))),
+    }
+}
+
+fn argument_nullable_string<'a>(
+    arguments: &'a Map<String, Value>,
+    name: &str,
+) -> Result<Option<&'a str>, ToolError> {
+    match arguments.get(name) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(value)) => Ok(Some(value)),
+        Some(_) => Err(ToolError::new(format!(
+            "ValueError: {name} must be a string or null"
+        ))),
+    }
+}
+
+fn argument_bool_default(
+    arguments: &Map<String, Value>,
+    name: &str,
+    default: bool,
+) -> Result<bool, ToolError> {
+    match arguments.get(name) {
+        None => Ok(default),
+        Some(Value::Bool(value)) => Ok(*value),
+        Some(_) => Err(ToolError::new(format!(
+            "ValueError: {name} must be a boolean"
+        ))),
+    }
+}
+
+fn argument_i64_default(
+    arguments: &Map<String, Value>,
+    name: &str,
+    default: i64,
+) -> Result<i64, ToolError> {
+    match arguments.get(name) {
+        None => Ok(default),
+        Some(Value::Number(number)) => number.as_i64().ok_or_else(|| {
+            ToolError::new(format!("ValueError: {name} must be an integer"))
+        }),
+        Some(_) => Err(ToolError::new(format!(
+            "ValueError: {name} must be an integer"
+        ))),
+    }
+}
+
+fn argument_nullable_i64(
+    arguments: &Map<String, Value>,
+    name: &str,
+) -> Result<Option<i64>, ToolError> {
+    match arguments.get(name) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(number)) => number.as_i64().map(Some).ok_or_else(|| {
+            ToolError::new(format!("ValueError: {name} must be an integer or null"))
+        }),
+        Some(_) => Err(ToolError::new(format!(
+            "ValueError: {name} must be an integer or null"
+        ))),
+    }
+}
+
+fn argument_f64_default(
+    arguments: &Map<String, Value>,
+    name: &str,
+    default: f64,
+) -> Result<f64, ToolError> {
+    match arguments.get(name) {
+        None => Ok(default),
+        Some(Value::Number(number)) => number
+            .as_f64()
+            .filter(|value| value.is_finite())
+            .ok_or_else(|| ToolError::new(format!("ValueError: {name} must be a finite number"))),
+        Some(_) => Err(ToolError::new(format!(
+            "ValueError: {name} must be a finite number"
+        ))),
+    }
+}
+
+fn argument_nullable_string_array(
+    arguments: &Map<String, Value>,
+    name: &str,
+) -> Result<Option<Vec<String>>, ToolError> {
+    match arguments.get(name) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Array(items)) => {
+            let mut values = Vec::with_capacity(items.len());
+            for item in items {
+                match item {
+                    Value::String(text) => values.push(text.clone()),
+                    _ => {
+                        return Err(ToolError::new(format!(
+                            "ValueError: {name} must be a list of strings"
+                        )));
+                    }
+                }
+            }
+            Ok(Some(values))
+        }
+        Some(_) => Err(ToolError::new(format!(
+            "ValueError: {name} must be a list of strings or null"
+        ))),
+    }
+}
+
+fn argument_nullable_object<'a>(
+    arguments: &'a Map<String, Value>,
+    name: &str,
+) -> Result<Option<&'a Value>, ToolError> {
+    match arguments.get(name) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) if value.is_object() => Ok(Some(value)),
+        Some(_) => Err(ToolError::new(format!(
+            "ValueError: {name} must be an object or null"
+        ))),
+    }
+}
+
+fn argument_required_array<'a>(
+    arguments: &'a Map<String, Value>,
+    name: &str,
+) -> Result<&'a [Value], ToolError> {
+    match arguments.get(name) {
+        Some(Value::Array(items)) => Ok(items.as_slice()),
+        Some(Value::Null) | None => Err(ToolError::new(format!(
+            "ValueError: {name} is required"
+        ))),
+        Some(_) => Err(ToolError::new(format!(
+            "ValueError: {name} must be a list"
+        ))),
+    }
+}
+
+fn validate_path_text(name: &str, value: &str, positional: bool) -> Result<(), ToolError> {
+    if value.trim().is_empty() {
+        return Err(ToolError::new(format!(
+            "ValueError: {name} must not be empty"
+        )));
+    }
+    if value.contains('\0') {
+        return Err(ToolError::new(format!(
+            "ValueError: {name} must not contain NUL"
+        )));
+    }
+    if positional && value.starts_with('-') {
+        return Err(ToolError::new(format!(
+            "ValueError: {name} must not start with '-'"
+        )));
+    }
+    Ok(())
+}
+
+static NATIVE_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Temporary JSON input file used to pass inline objects to native CLI subcommands.
+struct TempJsonFile {
+    directory: PathBuf,
+    path: PathBuf,
+}
+
+impl TempJsonFile {
+    fn new(label: &str, value: &Value) -> Result<Self, ToolError> {
+        let bytes = serde_json::to_vec(value)
+            .map_err(|error| ToolError::new(format!("ValueError: cannot encode {label}: {error}")))?;
+        let sequence = NATIVE_TEMP_COUNTER.fetch_add(1, Ordering::SeqCst);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0);
+        let directory = std::env::temp_dir().join(format!(
+            "subnano-mcp-{label}-{}-{nanos}-{sequence}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&directory).map_err(|error| {
+            ToolError::new(format!(
+                "OSError: cannot create temporary directory {}: {error}",
+                directory.display()
+            ))
+        })?;
+        let path = directory.join("input.json");
+        if let Err(error) = std::fs::write(&path, bytes) {
+            let _ = std::fs::remove_dir_all(&directory);
+            return Err(ToolError::new(format!(
+                "OSError: cannot write temporary file {}: {error}",
+                path.display()
+            )));
+        }
+        Ok(Self { directory, path })
+    }
+
+    fn path_string(&self) -> String {
+        self.path.to_string_lossy().into_owned()
+    }
+}
+
+impl Drop for TempJsonFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.directory);
+    }
+}
+
+const NATIVE_CLI_MAX_STDOUT_BYTES: usize = 64 * 1024 * 1024;
+const NATIVE_CLI_MAX_STDERR_BYTES: usize = 1024 * 1024;
+const NATIVE_CLI_STATIC_TIMEOUT: Duration = Duration::from_secs(300);
+
+fn read_bounded_stream(mut stream: impl Read, limit: usize) -> Vec<u8> {
+    let mut buffer = Vec::new();
+    let mut chunk = [0u8; 65536];
+    loop {
+        match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(count) => {
+                if buffer.len() < limit {
+                    let take = count.min(limit - buffer.len());
+                    buffer.extend_from_slice(&chunk[..take]);
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+    buffer
+}
+
+struct NativeCliOutput {
+    status_code: Option<i32>,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+    timed_out: bool,
+}
+
+/// Run the current native executable with explicit argv (never through a shell) and bounded
+/// timeout/output capture. Stdout/stderr are drained on background threads so a chatty child
+/// cannot block on a full pipe.
+fn run_native_cli(args: &[String], timeout: Duration) -> Result<NativeCliOutput, ToolError> {
+    let executable = std::env::current_exe().map_err(|error| {
+        ToolError::new(format!(
+            "OSError: cannot locate the native executable: {error}"
+        ))
+    })?;
+    let mut command = Command::new(executable);
+    command
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn().map_err(|error| {
+        ToolError::new(format!(
+            "OSError: cannot start the native executable: {error}"
+        ))
+    })?;
+    let stdout_stream = child.stdout.take().ok_or_else(|| {
+        ToolError::new("RuntimeError: native executable stdout pipe was not captured")
+    })?;
+    let stderr_stream = child.stderr.take().ok_or_else(|| {
+        ToolError::new("RuntimeError: native executable stderr pipe was not captured")
+    })?;
+    let (stdout_tx, stdout_rx) = mpsc::channel();
+    let (stderr_tx, stderr_rx) = mpsc::channel();
+    let _stdout_reader = std::thread::spawn(move || {
+        let bytes = read_bounded_stream(stdout_stream, NATIVE_CLI_MAX_STDOUT_BYTES);
+        let _ = stdout_tx.send(bytes);
+    });
+    let _stderr_reader = std::thread::spawn(move || {
+        let bytes = read_bounded_stream(stderr_stream, NATIVE_CLI_MAX_STDERR_BYTES);
+        let _ = stderr_tx.send(bytes);
+    });
+    let deadline = Instant::now() + timeout;
+    let mut exit_status = None;
+    let mut timed_out = false;
+    let mut wait_error: Option<String> = None;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                exit_status = Some(status);
+                break;
+            }
+            Ok(None) => {}
+            Err(error) => {
+                wait_error = Some(error.to_string());
+                let _ = child.kill();
+                let _ = child.wait();
+                break;
+            }
+        }
+        if Instant::now() >= deadline {
+            timed_out = true;
+            let _ = child.kill();
+            let _ = child.wait();
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10).min(deadline.saturating_duration_since(Instant::now())));
+    }
+    if let Some(error) = wait_error {
+        return Err(ToolError::new(format!(
+            "RuntimeError: native executable wait failed: {error}"
+        )));
+    }
+    let grace = Duration::from_secs(2);
+    let stdout = stdout_rx.recv_timeout(grace).unwrap_or_default();
+    let stderr = stderr_rx.recv_timeout(grace).unwrap_or_default();
+    Ok(NativeCliOutput {
+        status_code: exit_status.and_then(|status| status.code()),
+        stdout,
+        stderr,
+        timed_out,
+    })
+}
+
+fn native_cli_json(args: &[String], timeout: Duration) -> Result<Value, ToolError> {
+    let output = run_native_cli(args, timeout)?;
+    if output.timed_out {
+        return Err(ToolError::new(format!(
+            "TimeoutError: native command did not finish within {} seconds",
+            timeout.as_secs()
+        )));
+    }
+    let stdout_text = String::from_utf8_lossy(&output.stdout);
+    if let Ok(value) = serde_json::from_str::<Value>(stdout_text.trim()) {
+        if value.is_object() {
+            return Ok(value);
+        }
+    }
+    let stderr_text = String::from_utf8_lossy(&output.stderr);
+    let stderr_trim = stderr_text.trim();
+    if !stderr_trim.is_empty() {
+        return Err(ToolError::new(stderr_trim.to_string()));
+    }
+    let stdout_trim = stdout_text.trim();
+    if !stdout_trim.is_empty() {
+        let preview: String = stdout_trim.chars().take(2000).collect();
+        return Err(ToolError::new(format!(
+            "RuntimeError: native command exited with status {:?} and returned non-JSON output: {preview}",
+            output.status_code
+        )));
+    }
+    Err(ToolError::new(format!(
+        "RuntimeError: native command exited with status {:?} and no output",
+        output.status_code
+    )))
+}
+
+fn cli_args_inspect(path: &str, scope: &str, limit: i64) -> Vec<String> {
+    vec![
+        "inspect".to_string(),
+        path.to_string(),
+        "--scope".to_string(),
+        scope.to_string(),
+        "--limit".to_string(),
+        limit.to_string(),
+        "--json".to_string(),
+    ]
+}
+
+fn cli_args_discover(path: &str) -> Vec<String> {
+    vec!["discover".to_string(), path.to_string(), "--json".to_string()]
+}
+
+fn cli_args_plan(
+    path: &str,
+    manifest_file: &str,
+    scope_mode: &str,
+    plan_output: Option<&str>,
+    html_output: Option<&str>,
+) -> Vec<String> {
+    let mut args = vec![
+        "plan".to_string(),
+        path.to_string(),
+        "--capabilities".to_string(),
+        manifest_file.to_string(),
+        "--retain".to_string(),
+        "50".to_string(),
+        "--scope".to_string(),
+        scope_mode.to_string(),
+        "--json".to_string(),
+    ];
+    if let Some(output) = plan_output {
+        args.push("--output".to_string());
+        args.push(output.to_string());
+    }
+    if let Some(html) = html_output {
+        args.push("--html".to_string());
+        args.push(html.to_string());
+    }
+    args
+}
+
+fn cli_args_scope_audit(path: &str, plan_file: &str) -> Vec<String> {
+    vec![
+        "scope-audit".to_string(),
+        path.to_string(),
+        "--plan".to_string(),
+        plan_file.to_string(),
+        "--json".to_string(),
+    ]
+}
+
+fn cli_args_baseline(path: &str, checks_file: &str, output: Option<&str>) -> Vec<String> {
+    let mut args = vec![
+        "baseline".to_string(),
+        path.to_string(),
+        "--checks".to_string(),
+        checks_file.to_string(),
+        "--json".to_string(),
+    ];
+    if let Some(output) = output {
+        args.push("--output".to_string());
+        args.push(output.to_string());
+    }
+    args
+}
+
+fn cli_args_verify(path: &str, baseline_path: &str) -> Vec<String> {
+    vec![
+        "verify".to_string(),
+        path.to_string(),
+        "--baseline".to_string(),
+        baseline_path.to_string(),
+        "--json".to_string(),
+    ]
+}
+
+fn unwired_reason(name: &str) -> &'static str {
+    match name {
+        "open_input_branch" | "close_input_branch" => {
+            "git worktree and branch management subsystem is not ported"
+        }
+        "prepare_codegraph" | "build_code_index" | "bind_understanding" => {
+            "codegraph download/index subsystem is not ported"
+        }
+        "start_execution_review" | "submit_execution_review" | "stop_execution_review" => {
+            "live execution review service and agent runner subsystem is not ported"
+        }
+        "execution_job_status"
+        | "cancel_execution_job"
+        | "resume_execution_job"
+        | "cleanup_execution_job"
+        | "hold_execution_job" => {
+            "live execution-review job service and resource supervisor subsystem is not ported"
+        }
+        "create_run_report" | "publish_report_site" | "report_publication_status" => {
+            "report site generation and GitHub Pages publishing subsystem is not ported"
+        }
+        "share_capability_preview" => {
+            "cloudflared public preview worker subsystem is not ported"
+        }
+        "start_run_dashboard"
+        | "record_run_progress"
+        | "run_dashboard_status"
+        | "stop_run_dashboard" => {
+            "run-dashboard HTTP service and run registry subsystem is not ported"
+        }
+        "prepare_test_environment" | "check_installation" => {
+            "venv/pip/Node test environment preparation subsystem is not ported"
+        }
+        "discover_evidence"
+        | "inspect_evidence"
+        | "export_verification_bundle"
+        | "verify_verification_bundle" => {
+            "evidence store and portable verification bundle subsystem is not ported"
+        }
+        "discover_performance_claims" => "performance-claims static scanner is not ported",
+        "export_agent_knowledge" | "build_agent_knowledge" => {
+            "agent knowledge package builder/export subsystem is not ported"
+        }
+        "propose_contract" => "contract-propose manifest conversion subsystem is not ported",
+        "design_leaf_tests" | "try_runners" => {
+            "agent runner/designer execution subsystem is not ported"
+        }
+        "capture_capability_baseline" | "verify_capability_scope" => {
+            "capability baseline evidence store and scoped verification runner subsystem is not ported"
+        }
+        "stop_nanolize_processes" => {
+            "cross-process job/review/dashboard/MCP process supervisor is not ported"
+        }
+        _ => "required native subsystem is not ported",
+    }
+}
+
 fn call_operation(
     name: &str,
     arguments: &Map<String, Value>,
@@ -528,6 +1028,7 @@ fn call_operation(
         "operation_identity" => call_operation_identity(arguments),
         "propose_test_environment" => {
             let path = argument_required_string(arguments, "path")?;
+            validate_path_text("path", path, false)?;
             match crate::operations::propose_test_environment(path) {
                 Ok(value) => Ok(ToolCallResult::structured(value)),
                 Err(message) => Err(ToolError::new(message)),
@@ -549,8 +1050,416 @@ fn call_operation(
                 Err(message) => Err(ToolError::new(message)),
             }
         }
+        "stop_capability_preview" => {
+            let preview_id = argument_required_string(arguments, "preview_id")?;
+            match crate::operations::stop_capability_preview(preview_id) {
+                Ok(value) => Ok(ToolCallResult::structured(value)),
+                Err(message) => Err(ToolError::new(message)),
+            }
+        }
+        "inspect_repository" => call_inspect_repository(arguments),
+        "discover_capabilities" => call_discover_capabilities(arguments),
+        "plan_capabilities" => call_plan_capabilities(arguments),
+        "audit_check_scope" => call_audit_check_scope(arguments),
+        "capture_baseline" => call_capture_baseline(arguments),
+        "verify_repository" => call_verify_repository(arguments),
+        "task_doctor" => call_task_doctor(arguments),
+        "job_state" => call_job_state(arguments),
+        "job_operation" => call_job_operation(arguments),
         _ => Ok(ToolCallResult::error(format!(
-            "tool `{name}` is listed in the native operation catalog but is not yet wired in this native Rust MCP server; no action was performed"
+            "tool `{name}` is listed in the native operation catalog but is not yet wired in this native Rust MCP server: {}; no action was performed",
+            unwired_reason(name)
+        ))),
+    }
+}
+
+fn call_inspect_repository(
+    arguments: &Map<String, Value>,
+) -> Result<ToolCallResult, ToolError> {
+    let path = argument_required_string(arguments, "path")?;
+    validate_path_text("path", path, true)?;
+    let scope = argument_string_default(arguments, "scope", ".")?;
+    if scope.contains('\0') {
+        return Err(ToolError::new(
+            "ValueError: scope must not contain NUL",
+        ));
+    }
+    let limit = argument_i64_default(arguments, "limit", 20)?;
+    if !(1..=100).contains(&limit) {
+        return Err(ToolError::new(
+            "ValueError: limit must be between 1 and 100",
+        ));
+    }
+    let args = cli_args_inspect(path, scope, limit);
+    let value = native_cli_json(&args, NATIVE_CLI_STATIC_TIMEOUT)?;
+    Ok(ToolCallResult::structured(value))
+}
+
+fn call_discover_capabilities(
+    arguments: &Map<String, Value>,
+) -> Result<ToolCallResult, ToolError> {
+    let path = argument_required_string(arguments, "path")?;
+    validate_path_text("path", path, true)?;
+    let entrypoints = argument_nullable_string_array(arguments, "entrypoints")?;
+    if entrypoints.as_ref().is_some_and(|items| !items.is_empty()) {
+        return Err(ToolError::new(
+            "ValueError: discover_capabilities entrypoint selection is not supported by the native discovery command yet; omit entrypoints or pass null/[]",
+        ));
+    }
+    let output = argument_nullable_string(arguments, "output")?;
+    if let Some(output) = output {
+        validate_path_text("output", output, false)?;
+    }
+    let args = cli_args_discover(path);
+    let value = native_cli_json(&args, NATIVE_CLI_STATIC_TIMEOUT)?;
+    let answer = match output {
+        Some(output) => crate::operations::write_discovery_output(value, output, path)
+            .map_err(ToolError::new)?,
+        None => value,
+    };
+    Ok(ToolCallResult::structured(answer))
+}
+
+fn call_plan_capabilities(
+    arguments: &Map<String, Value>,
+) -> Result<ToolCallResult, ToolError> {
+    let path = argument_required_string(arguments, "path")?;
+    validate_path_text("path", path, true)?;
+    let manifest = argument_nullable_object(arguments, "manifest")?;
+    let manifest_path = argument_nullable_string(arguments, "manifest_path")?;
+    if manifest.is_some() && manifest_path.is_some() {
+        return Err(ToolError::new(
+            "ValueError: Give the manifest itself or manifest_path, not both",
+        ));
+    }
+    if manifest.is_none() && manifest_path.is_none() {
+        return Err(ToolError::new(
+            "ValueError: Give the manifest itself or manifest_path",
+        ));
+    }
+    if let Some(manifest_path) = manifest_path {
+        validate_path_text("manifest_path", manifest_path, false)?;
+    }
+    let retain_percent = argument_f64_default(arguments, "retain_percent", 50.0)?;
+    if retain_percent != 50.0 {
+        return Err(ToolError::new(
+            "ValueError: plan_capabilities retain_percent other than 50 is not supported by the native planner yet",
+        ));
+    }
+    let locked = argument_nullable_string_array(arguments, "locked")?;
+    if locked.as_ref().is_some_and(|items| !items.is_empty()) {
+        return Err(ToolError::new(
+            "ValueError: plan_capabilities locked capability selection is not supported by the native planner yet",
+        ));
+    }
+    let excluded = argument_nullable_string_array(arguments, "excluded")?;
+    let excluded_selects_all = match &excluded {
+        Some(items) if items.is_empty() => true,
+        Some(_) => {
+            return Err(ToolError::new(
+                "ValueError: plan_capabilities excluded capability selection is not supported by the native planner yet",
+            ));
+        }
+        None => false,
+    };
+    let html_output = argument_nullable_string(arguments, "html_output")?;
+    if let Some(html) = html_output {
+        validate_path_text("html_output", html, false)?;
+    }
+    let scope_preset = argument_nullable_string(arguments, "scope_preset")?;
+    if let Some(preset) = scope_preset {
+        validate_path_text("scope_preset", preset, false)?;
+        if preset.contains('\0') {
+            return Err(ToolError::new(
+                "ValueError: scope_preset must not contain NUL",
+            ));
+        }
+    }
+    let plan_output = argument_nullable_string(arguments, "plan_output")?;
+    if let Some(output) = plan_output {
+        validate_path_text("plan_output", output, false)?;
+    }
+    let state_root = argument_nullable_string(arguments, "state_root")?;
+    if let Some(state_root) = state_root {
+        validate_path_text("state_root", state_root, false)?;
+        return Err(ToolError::new(
+            "ValueError: plan_capabilities state_root scope-check persistence is not supported by the native planner yet",
+        ));
+    }
+    let temp_manifest;
+    let manifest_file = match (manifest, manifest_path) {
+        (Some(value), _) => {
+            temp_manifest = TempJsonFile::new("plan-manifest", value)?;
+            temp_manifest.path_string()
+        }
+        (None, Some(path)) => path.to_string(),
+        _ => unreachable!("manifest presence checked above"),
+    };
+    let scope_mode = if excluded_selects_all {
+        "all"
+    } else {
+        scope_preset.unwrap_or("core")
+    };
+    let args = cli_args_plan(
+        path,
+        &manifest_file,
+        scope_mode,
+        plan_output,
+        html_output,
+    );
+    let value = native_cli_json(&args, Duration::from_secs(600))?;
+    Ok(ToolCallResult::structured(value))
+}
+
+fn call_audit_check_scope(
+    arguments: &Map<String, Value>,
+) -> Result<ToolCallResult, ToolError> {
+    let path = argument_required_string(arguments, "path")?;
+    validate_path_text("path", path, true)?;
+    let plan = argument_nullable_object(arguments, "plan")?;
+    let plan_path = argument_nullable_string(arguments, "plan_path")?;
+    if plan.is_some() && plan_path.is_some() {
+        return Err(ToolError::new(
+            "ValueError: Give the plan itself or plan_path, not both",
+        ));
+    }
+    if plan.is_none() && plan_path.is_none() {
+        return Err(ToolError::new(
+            "ValueError: plan or plan_path is required",
+        ));
+    }
+    if let Some(plan_path) = plan_path {
+        validate_path_text("plan_path", plan_path, false)?;
+    }
+    let check_name = argument_nullable_string(arguments, "check")?;
+    if let Some(name) = check_name {
+        if name.trim().is_empty() {
+            return Err(ToolError::new(
+                "ValueError: check must not be empty",
+            ));
+        }
+    }
+    let temp_plan;
+    let plan_file = match (plan, plan_path) {
+        (Some(value), _) => {
+            temp_plan = TempJsonFile::new("scope-plan", value)?;
+            temp_plan.path_string()
+        }
+        (None, Some(path)) => path.to_string(),
+        _ => unreachable!("plan presence checked above"),
+    };
+    let args = cli_args_scope_audit(path, &plan_file);
+    let value = native_cli_json(&args, NATIVE_CLI_STATIC_TIMEOUT)?;
+    let answer = crate::operations::audit_check_scope_answer(value, check_name)
+        .map_err(ToolError::new)?;
+    Ok(ToolCallResult::structured(answer))
+}
+
+fn call_capture_baseline(
+    arguments: &Map<String, Value>,
+) -> Result<ToolCallResult, ToolError> {
+    let path = argument_required_string(arguments, "path")?;
+    validate_path_text("path", path, true)?;
+    let checks = argument_required_array(arguments, "checks")?;
+    let parsed = crate::verification::parse_checks(&Value::Array(checks.to_vec()))
+        .map_err(|error| ToolError::new(format!("ValueError: {}", error.message())))?;
+    let output = argument_nullable_string(arguments, "output")?;
+    if let Some(output) = output {
+        validate_path_text("output", output, false)?;
+    }
+    let scope = argument_string_default(arguments, "scope", ".")?;
+    if scope != "." {
+        return Err(ToolError::new(
+            "ValueError: capture_baseline scope other than '.' is not supported by the native baseline command",
+        ));
+    }
+    let allow_execution = argument_bool_default(arguments, "allow_execution", false)?;
+    if !allow_execution {
+        return Err(ToolError::new(
+            "ValueError: allow_execution=True is required to execute checks in capture_baseline",
+        ));
+    }
+    let temp_checks = TempJsonFile::new("baseline-checks", &Value::Array(checks.to_vec()))?;
+    let args = cli_args_baseline(path, &temp_checks.path_string(), output);
+    let total_seconds: f64 = parsed.iter().map(|check| check.timeout * 2.0).sum();
+    let timeout_seconds = ((total_seconds + 60.0).ceil() as u64).clamp(30, 86_400);
+    let value = native_cli_json(&args, Duration::from_secs(timeout_seconds))?;
+    Ok(ToolCallResult::structured(value))
+}
+
+fn baseline_duration_seconds(root: &str, baseline_path: &str) -> u64 {
+    let direct = Path::new(baseline_path).to_path_buf();
+    let candidate = if direct.is_absolute() || direct.exists() {
+        direct
+    } else {
+        Path::new(root).join(&direct)
+    };
+    if let Ok(bytes) = std::fs::read(&candidate) {
+        if let Ok(value) = serde_json::from_slice::<Value>(&bytes) {
+            if let Some(checks) = value.get("checks").and_then(Value::as_array) {
+                let total: f64 = checks
+                    .iter()
+                    .map(|check| check.get("timeout").and_then(Value::as_f64).unwrap_or(30.0))
+                    .sum();
+                return ((total + 60.0).ceil() as u64).clamp(60, 86_400);
+            }
+        }
+    }
+    3600
+}
+
+fn call_verify_repository(
+    arguments: &Map<String, Value>,
+) -> Result<ToolCallResult, ToolError> {
+    let path = argument_required_string(arguments, "path")?;
+    validate_path_text("path", path, true)?;
+    let baseline_path = argument_required_string(arguments, "baseline_path")?;
+    validate_path_text("baseline_path", baseline_path, false)?;
+    let allow_execution = argument_bool_default(arguments, "allow_execution", false)?;
+    if !allow_execution {
+        return Err(ToolError::new(
+            "ValueError: allow_execution=True is required to run checks in verify_repository",
+        ));
+    }
+    let auto_repair = argument_bool_default(arguments, "auto_repair", true)?;
+    let runner_argv = argument_nullable_string_array(arguments, "runner_argv")?;
+    let repair_state_root = argument_nullable_string(arguments, "repair_state_root")?;
+    let max_attempts = argument_nullable_i64(arguments, "max_attempts")?;
+    let job_timeout = argument_f64_default(arguments, "job_timeout", 7200.0)?;
+    let runner_timeout = argument_f64_default(arguments, "runner_timeout", 3600.0)?;
+    if !(job_timeout > 0.0 && runner_timeout > 0.0) {
+        return Err(ToolError::new(
+            "ValueError: job_timeout and runner_timeout must be positive numbers",
+        ));
+    }
+    if runner_argv.is_some() || repair_state_root.is_some() || max_attempts.is_some() {
+        return Err(ToolError::new(
+            "ValueError: verify_repository agent auto-repair options (runner_argv, repair_state_root, max_attempts) are not supported in this native Rust MCP server: the agent repair runner subsystem is not ported",
+        ));
+    }
+    let args = cli_args_verify(path, baseline_path);
+    let timeout = Duration::from_secs(baseline_duration_seconds(path, baseline_path));
+    let mut value = native_cli_json(&args, timeout)?;
+    if auto_repair && value.get("status").and_then(Value::as_str) == Some("regressed") {
+        if let Some(object) = value.as_object_mut() {
+            object.insert(
+                "repair".to_string(),
+                json!({
+                    "requested": true,
+                    "performed": false,
+                    "reason": "native verifier does not implement the agent auto-repair runner subsystem",
+                }),
+            );
+        }
+    }
+    Ok(ToolCallResult::structured(value))
+}
+
+fn call_task_doctor(
+    arguments: &Map<String, Value>,
+) -> Result<ToolCallResult, ToolError> {
+    let path = argument_required_string(arguments, "path")?;
+    validate_path_text("path", path, false)?;
+    let manifest = argument_nullable_object(arguments, "manifest")?;
+    let manifest_path = argument_nullable_string(arguments, "manifest_path")?;
+    if let Some(manifest_path) = manifest_path {
+        validate_path_text("manifest_path", manifest_path, false)?;
+    }
+    let requirements = argument_nullable_object(arguments, "requirements")?;
+    let execution_backend = argument_nullable_object(arguments, "execution_backend")?;
+    let runner_argv = argument_nullable_string_array(arguments, "runner_argv")?;
+    let check_executor = argument_nullable_object(arguments, "check_executor")?;
+    let value = crate::operations::task_doctor(
+        path,
+        manifest,
+        manifest_path,
+        requirements,
+        execution_backend,
+        runner_argv.as_deref(),
+        check_executor,
+    )
+    .map_err(ToolError::new)?;
+    Ok(ToolCallResult::structured(value))
+}
+
+fn call_job_state(
+    arguments: &Map<String, Value>,
+) -> Result<ToolCallResult, ToolError> {
+    let job_dir = argument_required_string(arguments, "job_dir")?;
+    validate_path_text("job_dir", job_dir, false)?;
+    let all_operations = argument_bool_default(arguments, "all_operations", false)?;
+    let artifact = argument_nullable_string(arguments, "artifact")?;
+    if let Some(artifact) = artifact {
+        if artifact.trim().is_empty() {
+            return Err(ToolError::new(
+                "ValueError: artifact must not be empty",
+            ));
+        }
+    }
+    let value = crate::operations::job_state(job_dir, all_operations, artifact)
+        .map_err(ToolError::new)?;
+    Ok(ToolCallResult::structured(value))
+}
+
+fn call_job_operation(
+    arguments: &Map<String, Value>,
+) -> Result<ToolCallResult, ToolError> {
+    let job_dir = argument_required_string(arguments, "job_dir")?;
+    validate_path_text("job_dir", job_dir, false)?;
+    let action = argument_required_string(arguments, "action")?;
+    let tool = argument_nullable_string(arguments, "tool")?;
+    let params = argument_nullable_object(arguments, "params")?;
+    let count = argument_i64_default(arguments, "count", 1)?;
+    if !(1..=1000).contains(&count) {
+        return Err(ToolError::new(
+            "ValueError: count must be between 1 and 1000",
+        ));
+    }
+    let output = argument_nullable_string(arguments, "output")?;
+    if let Some(output) = output {
+        validate_path_text("output", output, false)?;
+    }
+    let allow_execution = argument_bool_default(arguments, "allow_execution", false)?;
+    let request_id = argument_nullable_string(arguments, "request_id")?;
+    let background = argument_bool_default(arguments, "background", false)?;
+    match action {
+        "step" => {
+            if !allow_execution {
+                return Err(ToolError::new(
+                    "ValueError: allow_execution=True is required to run job_operation action step",
+                ));
+            }
+            if tool.is_some() || params.is_some() || output.is_some() || request_id.is_some() {
+                return Err(ToolError::new(
+                    "ValueError: job_operation action step only takes job_dir, action, count, allow_execution and background",
+                ));
+            }
+            if background {
+                return Err(ToolError::new(
+                    "ValueError: job_operation background execution is not supported by the native runner",
+                ));
+            }
+            let value = crate::operations::job_operation_step(job_dir, count as usize)
+                .map_err(ToolError::new)?;
+            Ok(ToolCallResult::structured(value))
+        }
+        "fork" => Err(ToolError::new(
+            "job_operation action `fork` is not yet wired in this native Rust MCP server: the Git worktree/checkpoint copy subsystem is not ported; no action was performed",
+        )),
+        "call" => Err(ToolError::new(
+            "job_operation action `call` is not yet wired in this native Rust MCP server: the live job-tool controller and agent runner subsystem is not ported; no action was performed",
+        )),
+        "answer" => Err(ToolError::new(
+            "job_operation action `answer` is not yet wired in this native Rust MCP server: controller clarification request state is not ported; no action was performed",
+        )),
+        "diagnose" => Err(ToolError::new(
+            "job_operation action `diagnose` is not yet wired in this native Rust MCP server: controller evidence diagnostics subsystem is not ported; no action was performed",
+        )),
+        "authorize" => Err(ToolError::new(
+            "job_operation action `authorize` is not yet wired in this native Rust MCP server: controller revision authorization subsystem is not ported; no action was performed",
+        )),
+        other => Err(ToolError::new(format!(
+            "ValueError: job_operation action must be one of fork, call, step, answer, diagnose, authorize; got {other:?}"
         ))),
     }
 }
@@ -1384,7 +2293,7 @@ mod tests {
             r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"operation_identity","arguments":{}}}"#.to_string(),
             r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"operation_identity","arguments":{"include_catalog":true}}}"#.to_string(),
             r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"operation_identity","arguments":{"expected_digest":"not-a-digest"}}}"#.to_string(),
-            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"capture_baseline","arguments":{}}}"#.to_string(),
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"prepare_test_environment","arguments":{}}}"#.to_string(),
             r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"does_not_exist","arguments":{}}}"#.to_string(),
             format!(
                 r#"{{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{{"name":"operation_identity","arguments":{{"expected_digest":"{expected}"}}}}}}"#
@@ -1438,8 +2347,9 @@ mod tests {
         assert!(responses[3].get("error").is_none());
         assert_eq!(unwired["isError"], true);
         let unwired_text = unwired["content"][0]["text"].as_str().expect("text");
-        assert!(unwired_text.contains("capture_baseline"), "{unwired_text}");
+        assert!(unwired_text.contains("prepare_test_environment"), "{unwired_text}");
         assert!(unwired_text.contains("not yet wired"), "{unwired_text}");
+        assert!(unwired_text.contains("subsystem is not ported"), "{unwired_text}");
         assert!(unwired.get("structuredContent").is_none());
 
         let unknown = &responses[4];
@@ -2149,14 +3059,353 @@ docs = ["sphinx"]
         );
         assert!(response["result"].get("structuredContent").is_none());
 
-        let unwired = call_catalog_tool("task_doctor", json!({"path": "."}));
+        let unwired = call_catalog_tool("discover_performance_claims", json!({"path": "."}));
         assert!(unwired.get("error").is_none());
         assert_eq!(unwired["result"]["isError"], true);
         let unwired_text = unwired["result"]["content"][0]["text"]
             .as_str()
             .expect("error text");
-        assert!(unwired_text.contains("task_doctor"));
+        assert!(unwired_text.contains("discover_performance_claims"));
         assert!(unwired_text.contains("not yet wired"));
         assert!(unwired["result"].get("structuredContent").is_none());
+    }
+
+    #[test]
+    fn cli_arg_builders_map_tool_parameters_without_shell() {
+        assert_eq!(
+            cli_args_inspect("repo path", "src", 5),
+            vec!["inspect", "repo path", "--scope", "src", "--limit", "5", "--json"]
+        );
+        assert_eq!(
+            cli_args_discover("repo"),
+            vec!["discover", "repo", "--json"]
+        );
+        assert_eq!(
+            cli_args_plan(
+                "repo",
+                "manifest.json",
+                "all",
+                Some("plan.json"),
+                Some("plan.html")
+            ),
+            vec![
+                "plan",
+                "repo",
+                "--capabilities",
+                "manifest.json",
+                "--retain",
+                "50",
+                "--scope",
+                "all",
+                "--json",
+                "--output",
+                "plan.json",
+                "--html",
+                "plan.html"
+            ]
+        );
+        assert_eq!(
+            cli_args_plan("repo", "manifest.json", "core", None, None),
+            vec![
+                "plan",
+                "repo",
+                "--capabilities",
+                "manifest.json",
+                "--retain",
+                "50",
+                "--scope",
+                "core",
+                "--json"
+            ]
+        );
+        assert_eq!(
+            cli_args_scope_audit("repo", "plan.json"),
+            vec!["scope-audit", "repo", "--plan", "plan.json", "--json"]
+        );
+        assert_eq!(
+            cli_args_baseline("repo", "checks.json", Some("baseline.json")),
+            vec![
+                "baseline",
+                "repo",
+                "--checks",
+                "checks.json",
+                "--json",
+                "--output",
+                "baseline.json"
+            ]
+        );
+        assert_eq!(
+            cli_args_verify("repo", "baseline.json"),
+            vec!["verify", "repo", "--baseline", "baseline.json", "--json"]
+        );
+        // None of the mapped argv lists ever contain shell metacharacter wrappers.
+        for args in [
+            cli_args_inspect("a; echo x", ".", 20),
+            cli_args_discover("a && whoami"),
+        ] {
+            assert!(args.iter().all(|arg| !arg.contains("powershell") && !arg.contains("cmd /c")));
+        }
+    }
+
+    #[test]
+    fn wired_cli_tools_reject_invalid_arguments_before_spawning() {
+        let expect_error = |name: &str, arguments: Value, expected: &str| {
+            let response = call_catalog_tool(name, arguments);
+            assert!(response.get("error").is_none(), "{name}: JSON-RPC error");
+            assert_eq!(response["result"]["isError"], true, "{name}: expected tool error");
+            let text = response["result"]["content"][0]["text"]
+                .as_str()
+                .expect("error text");
+            assert!(text.contains(expected), "{name}: {text:?} missing {expected:?}");
+        };
+        expect_error("inspect_repository", json!({}), "path is required");
+        expect_error(
+            "inspect_repository",
+            json!({"path": ".", "limit": 0}),
+            "limit must be between 1 and 100",
+        );
+        expect_error(
+            "inspect_repository",
+            json!({"path": ".", "limit": 1.5}),
+            "limit must be an integer",
+        );
+        expect_error(
+            "discover_capabilities",
+            json!({"path": ".", "entrypoints": ["app.py"]}),
+            "entrypoint selection is not supported",
+        );
+        expect_error(
+            "plan_capabilities",
+            json!({"path": "."}),
+            "Give the manifest itself or manifest_path",
+        );
+        expect_error(
+            "plan_capabilities",
+            json!({"path": ".", "manifest": {}, "manifest_path": "m.json"}),
+            "Give the manifest itself or manifest_path, not both",
+        );
+        expect_error(
+            "plan_capabilities",
+            json!({"path": ".", "manifest": {}, "retain_percent": 25}),
+            "retain_percent other than 50 is not supported",
+        );
+        expect_error(
+            "plan_capabilities",
+            json!({"path": ".", "manifest": {}, "locked": ["core"]}),
+            "locked capability selection is not supported",
+        );
+        expect_error(
+            "plan_capabilities",
+            json!({"path": ".", "manifest": {}, "excluded": ["core"]}),
+            "excluded capability selection is not supported",
+        );
+        expect_error(
+            "audit_check_scope",
+            json!({"path": "."}),
+            "plan or plan_path is required",
+        );
+        expect_error(
+            "audit_check_scope",
+            json!({"path": ".", "plan": {}, "plan_path": "plan.json"}),
+            "Give the plan itself or plan_path, not both",
+        );
+        expect_error(
+            "audit_check_scope",
+            json!({"path": ".", "plan": {}, "check": " "}),
+            "check must not be empty",
+        );
+        expect_error(
+            "capture_baseline",
+            json!({"path": ".", "checks": [{"name": "ok", "argv": ["true"]}]}),
+            "allow_execution=True is required",
+        );
+        expect_error(
+            "capture_baseline",
+            json!({"path": ".", "checks": []}),
+            "checks must be a nonempty explicit list",
+        );
+        expect_error(
+            "capture_baseline",
+            json!({
+                "path": ".",
+                "checks": [{"name": "ok", "argv": ["true"]}],
+                "scope": "src",
+                "allow_execution": true
+            }),
+            "scope other than '.' is not supported",
+        );
+        expect_error(
+            "verify_repository",
+            json!({"path": ".", "baseline_path": "baseline.json"}),
+            "allow_execution=True is required",
+        );
+        expect_error(
+            "verify_repository",
+            json!({
+                "path": ".",
+                "baseline_path": "baseline.json",
+                "allow_execution": true,
+                "runner_argv": ["codex"]
+            }),
+            "agent auto-repair options",
+        );
+        expect_error(
+            "task_doctor",
+            json!({"path": ".", "manifest": {}, "manifest_path": "m.json"}),
+            "Give the manifest itself or manifest_path, not both",
+        );
+        expect_error(
+            "job_operation",
+            json!({"job_dir": ".", "action": "step"}),
+            "allow_execution=True is required",
+        );
+        expect_error(
+            "job_operation",
+            json!({"job_dir": ".", "action": "fork", "allow_execution": true}),
+            "action `fork` is not yet wired",
+        );
+        expect_error(
+            "job_operation",
+            json!({"job_dir": ".", "action": "step", "allow_execution": true, "count": 0}),
+            "count must be between 1 and 1000",
+        );
+        expect_error(
+            "job_operation",
+            json!({"job_dir": ".", "action": "call", "allow_execution": true}),
+            "action `call` is not yet wired",
+        );
+        expect_error(
+            "job_operation",
+            json!({"job_dir": ".", "action": "explode"}),
+            "action must be one of",
+        );
+    }
+
+    #[test]
+    fn tools_call_new_native_handlers_stop_preview_task_doctor_job_state_job_operation() {
+        use crate::job_runtime::{JobConfig, JobStore, branch_for_job};
+
+        // stop_capability_preview reads the preview state directory and never leaks tokens.
+        {
+            let _guard = MCP_ENV_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let base = mcp_temp_dir("stop-preview-mcp");
+            let old_xdg = std::env::var_os("XDG_STATE_HOME");
+            unsafe {
+                std::env::set_var("XDG_STATE_HOME", &base);
+            }
+            let preview_id = "11111111111111111111111111111111";
+            let directory = base
+                .join("nanolize")
+                .join("previews")
+                .join(preview_id);
+            std::fs::create_dir_all(&directory).expect("create preview dir");
+            std::fs::write(
+                directory.join("state.json"),
+                serde_json::to_vec(&json!({
+                    "preview_id": preview_id,
+                    "status": "stopped",
+                    "provider": "cloudflare_quick_tunnel",
+                    "control_token": "must-not-leak"
+                }))
+                .expect("state json"),
+            )
+            .expect("write state");
+            let response = call_catalog_tool(
+                "stop_capability_preview",
+                json!({"preview_id": preview_id}),
+            );
+            let structured = assert_structured_success(&response);
+            assert_eq!(structured["preview_id"], preview_id);
+            assert_eq!(structured["status"], "stopped");
+            assert!(!response.to_string().contains("must-not-leak"));
+            unsafe {
+                match old_xdg {
+                    Some(value) => std::env::set_var("XDG_STATE_HOME", value),
+                    None => std::env::remove_var("XDG_STATE_HOME"),
+                }
+            }
+            let invalid = call_catalog_tool(
+                "stop_capability_preview",
+                json!({"preview_id": "bad"}),
+            );
+            assert_eq!(invalid["result"]["isError"], true);
+            assert!(invalid["result"]["content"][0]["text"]
+                .as_str()
+                .expect("error")
+                .contains("preview_id must be a 32-character preview identifier"));
+            let _ = std::fs::remove_dir_all(&base);
+        }
+
+        // task_doctor reports native capabilities and refuses conflicting manifest inputs.
+        let doctor_dir = mcp_temp_dir("doctor-mcp");
+        let path_text = doctor_dir.to_string_lossy().into_owned();
+        let response = call_catalog_tool("task_doctor", json!({"path": path_text}));
+        let structured = assert_structured_success(&response);
+        assert_eq!(structured["operation"], "task_doctor");
+        assert_eq!(structured["items"]["path"]["status"], "available");
+        assert_eq!(structured["items"]["check_scheduler"]["status"], "unavailable");
+        assert!(structured["items"]["gpus"]["detail"]["count"].is_u64());
+        let conflict = call_catalog_tool(
+            "task_doctor",
+            json!({"path": path_text, "manifest": {}, "manifest_path": "m.json"}),
+        );
+        assert_eq!(conflict["result"]["isError"], true);
+
+        // job_state and job_operation step drive the native JobStore/JobRunner.
+        let root = mcp_temp_dir("job-mcp");
+        let job_dir = root.join("job");
+        let branch = branch_for_job("mcp-job").expect("branch");
+        let config = JobConfig::new("mcp-job", root.join("repo"), &job_dir, branch, "abc123");
+        JobStore::new(&job_dir)
+            .init(&config)
+            .expect("init job");
+        let job_dir_text = job_dir.to_string_lossy().into_owned();
+        let response = call_catalog_tool("job_state", json!({"job_dir": job_dir_text}));
+        let structured = assert_structured_success(&response);
+        assert_eq!(structured["operation"], "job_state");
+        assert_eq!(structured["job_id"], "mcp-job");
+        assert_eq!(structured["phase"], "queued");
+        assert_eq!(structured["next_step"]["action"], "begin_freeze");
+        assert_eq!(structured["operations_total"], 0);
+        let unknown_artifact = call_catalog_tool(
+            "job_state",
+            json!({"job_dir": job_dir_text, "artifact": "verification-1"}),
+        );
+        assert_eq!(unknown_artifact["result"]["isError"], true);
+        assert!(unknown_artifact["result"]["content"][0]["text"]
+            .as_str()
+            .expect("error")
+            .contains("Unknown artifact id verification-1"));
+
+        let step = call_catalog_tool(
+            "job_operation",
+            json!({
+                "job_dir": job_dir_text,
+                "action": "step",
+                "allow_execution": true,
+                "count": 1
+            }),
+        );
+        let step_value = assert_structured_success(&step);
+        assert_eq!(step_value["action"], "step");
+        assert_eq!(step_value["advanced"], true);
+        assert_eq!(step_value["phase"], "freezing");
+        assert_eq!(step_value["steps"][0]["action"], "begin_freeze");
+        let after = call_catalog_tool("job_state", json!({"job_dir": job_dir_text}));
+        let after_value = assert_structured_success(&after);
+        assert_eq!(after_value["phase"], "freezing");
+        assert_eq!(after_value["state"]["step_count"], 1);
+        let missing = call_catalog_tool(
+            "job_state",
+            json!({"job_dir": root.join("missing").to_string_lossy()}),
+        );
+        assert_eq!(missing["result"]["isError"], true);
+        assert!(missing["result"]["content"][0]["text"]
+            .as_str()
+            .expect("error")
+            .contains("FileNotFoundError"));
+
+        let _ = std::fs::remove_dir_all(&doctor_dir);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

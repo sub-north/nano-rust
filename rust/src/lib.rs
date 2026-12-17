@@ -7,4 +7,5 @@
 pub mod job_runtime;
 pub mod mcp;
 pub mod operations;
+pub mod runners;
 pub mod verification;

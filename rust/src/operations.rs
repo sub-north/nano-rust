@@ -7837,6 +7837,728 @@ pub fn query_agent_knowledge(
     knowledge_query(package, capability_id, query, limit)
 }
 
+// ---------------------------------------------------------------------------
+// Additional native operation handlers (preview stop, job runtime, doctor, CLI transforms)
+// ---------------------------------------------------------------------------
+
+fn clean_absolute_display(path: &Path) -> String {
+    let resolved = resolve_absolute(&path.to_string_lossy());
+    let text = resolved.to_string_lossy().into_owned();
+    text.strip_prefix(r"\\?\").unwrap_or(&text).to_string()
+}
+
+/// Native `stop_capability_preview`: close one temporary preview through its private loopback
+/// control channel without exposing its control token. Already-terminated previews return
+/// their sanitized local receipt unchanged (idempotent).
+fn stop_capability_preview_directory(directory: &Path, preview_id: &str) -> Result<Value, String> {
+    if !valid_hex_id(preview_id) {
+        return Err(value_error(
+            "preview_id must be a 32-character preview identifier",
+        ));
+    }
+    if is_symlink(directory) {
+        return Err(value_error("Preview state cannot be a symbolic link"));
+    }
+    let state = read_json_object_limited(&directory.join("state.json"), MAX_PREVIEW_RECORD_BYTES)?;
+    let status = state
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    if matches!(status.as_str(), "expired" | "stopped" | "failed") {
+        return Ok(preview_receipt(&state));
+    }
+    let result = preview_control(directory, "stop")?;
+    let result_object = result
+        .as_object()
+        .ok_or_else(|| value_error("Invalid preview control response"))?;
+    let mut receipt = preview_receipt(result_object);
+    if let Some(object) = receipt.as_object_mut() {
+        let has_id = object
+            .get("preview_id")
+            .and_then(Value::as_str)
+            .is_some_and(|value| !value.is_empty());
+        if !has_id {
+            object.insert("preview_id".to_string(), json!(preview_id));
+        }
+    }
+    Ok(receipt)
+}
+
+pub fn stop_capability_preview(preview_id: &str) -> Result<Value, String> {
+    if !valid_hex_id(preview_id) {
+        return Err(value_error(
+            "preview_id must be a 32-character preview identifier",
+        ));
+    }
+    let directory = preview_state_root()?.join(preview_id);
+    stop_capability_preview_directory(&directory, preview_id)
+}
+
+fn job_directory(job_dir: &str) -> Result<PathBuf, String> {
+    if job_dir.trim().is_empty() {
+        return Err(value_error("job_dir is required"));
+    }
+    let directory = resolve_absolute(job_dir);
+    let meta = fs::symlink_metadata(&directory).map_err(|_| {
+        format!(
+            "FileNotFoundError: job directory not found: {}",
+            directory.display()
+        )
+    })?;
+    if meta.file_type().is_symlink() {
+        return Err(value_error("job directory must not be a symbolic link"));
+    }
+    if !meta.is_dir() {
+        return Err(value_error(format!(
+            "job directory is not a directory: {}",
+            directory.display()
+        )));
+    }
+    Ok(directory)
+}
+
+fn job_next_step(state: &crate::job_runtime::JobState) -> Value {
+    use crate::job_runtime::JobPhase;
+    let action = match state.phase {
+        JobPhase::Queued => Some(("freeze", "begin_freeze")),
+        JobPhase::Freezing => Some(("freeze", "finish_freeze")),
+        JobPhase::Rewriting => {
+            if state.candidate.is_none() && state.candidate_commit.is_none() {
+                Some(("rewrite", "await_candidate"))
+            } else {
+                Some(("verify", "begin_verify"))
+            }
+        }
+        JobPhase::Verifying => {
+            if state.verification_passed {
+                Some(("deliver", "finish_verify"))
+            } else {
+                Some(("verify", "await_verification"))
+            }
+        }
+        JobPhase::Delivering => Some(("deliver", "finish_deliver")),
+        JobPhase::Paused => None,
+        JobPhase::Succeeded
+        | JobPhase::CompletedWithGaps
+        | JobPhase::Failed
+        | JobPhase::Cancelled => None,
+    };
+    match action {
+        Some((stage, action)) => json!({
+            "source": "fixed_pipeline",
+            "stage": stage,
+            "action": action,
+            "phase": state.phase,
+            "current_stage": state.stage,
+        }),
+        None => Value::Null,
+    }
+}
+
+/// Native `job_state`: read one job directory backed by the native `job_runtime::JobStore`
+/// (`config.json`, `state.json`, `operations.jsonl`, `artifacts/`). With `artifact`, the saved
+/// artifact record with that id is verified against its SHA-256 reference and returned instead.
+/// The full live controller's owner requests/diagnostics and job-tool allowlist are not ported;
+/// the answer records that limitation explicitly.
+pub fn job_state(
+    job_dir: &str,
+    all_operations: bool,
+    artifact: Option<&str>,
+) -> Result<Value, String> {
+    use crate::job_runtime::JournalRecord;
+    let directory = job_directory(job_dir)?;
+    let store = crate::job_runtime::JobStore::new(&directory);
+    let config = store
+        .read_config()
+        .map_err(|error| format!("{error:#}"))?;
+    let state = store
+        .read_state()
+        .map_err(|error| format!("{error:#}"))?;
+    let records = store
+        .journal()
+        .read_records(false)
+        .map_err(|error| format!("{error:#}"))?;
+    let operations: Vec<crate::job_runtime::OperationRecord> = records
+        .iter()
+        .filter_map(|record| match record {
+            JournalRecord::Operation(operation) => Some(operation.clone()),
+            JournalRecord::Session { .. } => None,
+        })
+        .collect();
+    let artifacts: Vec<crate::job_runtime::ArtifactRef> = operations
+        .iter()
+        .flat_map(|operation| operation.artifacts.iter().cloned())
+        .collect();
+    if let Some(artifact_id) = artifact {
+        let reference = artifacts
+            .iter()
+            .find(|reference| reference.id == artifact_id)
+            .ok_or_else(|| {
+                value_error(format!(
+                    "Unknown artifact id {artifact_id}: no operation in this job lists it"
+                ))
+            })?;
+        return store
+            .read_artifact(reference)
+            .map_err(|error| format!("{error:#}"));
+    }
+    let sessions: Vec<Value> = records
+        .iter()
+        .filter(|record| matches!(record, JournalRecord::Session { .. }))
+        .map(|record| json!(record))
+        .collect();
+    let mut counts: BTreeMap<String, u64> = BTreeMap::new();
+    for operation in &operations {
+        *counts
+            .entry(operation.status.as_str().to_string())
+            .or_default() += 1;
+    }
+    let operations_total = operations.len();
+    let shown_operations: Vec<Value> = if all_operations {
+        operations.iter().map(|operation| json!(operation)).collect()
+    } else {
+        let start = operations_total.saturating_sub(20);
+        operations[start..]
+            .iter()
+            .map(|operation| json!(operation))
+            .collect()
+    };
+    let operations_truncated = !all_operations && operations_total > shown_operations.len();
+    let mut result = Map::new();
+    result.insert("schema_version".to_string(), json!(SCHEMA_VERSION));
+    result.insert("operation".to_string(), json!("job_state"));
+    result.insert(
+        "job_dir".to_string(),
+        json!(clean_absolute_display(&directory)),
+    );
+    result.insert("job_id".to_string(), json!(config.job_id));
+    result.insert("phase".to_string(), json!(state.phase));
+    result.insert("stage".to_string(), json!(state.stage));
+    result.insert("terminal".to_string(), json!(state.is_terminal()));
+    result.insert("config".to_string(), json!(config));
+    result.insert("state".to_string(), json!(state));
+    result.insert("sessions".to_string(), Value::Array(sessions));
+    result.insert("operations_total".to_string(), json!(operations_total));
+    result.insert(
+        "operations_truncated".to_string(),
+        json!(operations_truncated),
+    );
+    result.insert("operations".to_string(), Value::Array(shown_operations));
+    result.insert(
+        "operation_counts".to_string(),
+        Value::Object(
+            counts
+                .into_iter()
+                .map(|(key, value)| (key, json!(value)))
+                .collect(),
+        ),
+    );
+    result.insert("artifacts".to_string(), json!(artifacts));
+    result.insert("next_step".to_string(), job_next_step(&state));
+    result.insert(
+        "limitations".to_string(),
+        json!([
+            "native job_state reads the native JobStore layout only; controller decisions, owner questions/diagnostics records and per-state job-tool allowlists are not ported"
+        ]),
+    );
+    Ok(Value::Object(result))
+}
+
+/// Execute the `step` action of native `job_operation` on a `JobStore` directory using the
+/// deterministic `JobRunner` step loop. Other actions (fork/call/answer/diagnose/authorize)
+/// belong to the unported live controller/agent runner and are refused by the MCP handler.
+pub fn job_operation_step(job_dir: &str, count: usize) -> Result<Value, String> {
+    if count == 0 || count > 1000 {
+        return Err(value_error("count must be between 1 and 1000"));
+    }
+    let directory = job_directory(job_dir)?;
+    let store = crate::job_runtime::JobStore::new(&directory);
+    let mut runner = crate::job_runtime::JobRunner::load(store).map_err(|error| format!("{error:#}"))?;
+    let steps = runner
+        .run_steps(count)
+        .map_err(|error| format!("{error:#}"))?;
+    let advanced = steps.iter().any(|step| step.advanced);
+    let mut result = Map::new();
+    result.insert("schema_version".to_string(), json!(SCHEMA_VERSION));
+    result.insert("operation".to_string(), json!("job_operation"));
+    result.insert("action".to_string(), json!("step"));
+    result.insert(
+        "job_dir".to_string(),
+        json!(clean_absolute_display(&directory)),
+    );
+    result.insert("job_id".to_string(), json!(runner.config().job_id));
+    result.insert("count".to_string(), json!(count));
+    result.insert("advanced".to_string(), json!(advanced));
+    result.insert("steps".to_string(), json!(steps));
+    result.insert("state".to_string(), json!(runner.state()));
+    result.insert("phase".to_string(), json!(runner.state().phase));
+    result.insert("stage".to_string(), json!(runner.state().stage));
+    result.insert(
+        "limitations".to_string(),
+        json!([
+            "native job_operation step uses the deterministic JobRunner skeleton; it spawns no coding agent and runs no checks"
+        ]),
+    );
+    Ok(Value::Object(result))
+}
+
+fn read_json_file(path: &Path, label: &str) -> Result<Value, String> {
+    const MAX_DOCTOR_MANIFEST_BYTES: u64 = 32 * 1024 * 1024;
+    let meta = fs::symlink_metadata(path)
+        .map_err(|_| format!("FileNotFoundError: {label} not found: {}", path.display()))?;
+    if meta.file_type().is_symlink() {
+        return Err(value_error(format!("{label} must not be a symbolic link")));
+    }
+    if !meta.is_file() {
+        return Err(value_error(format!("{label} is not a file")));
+    }
+    if meta.len() > MAX_DOCTOR_MANIFEST_BYTES {
+        return Err(value_error(format!(
+            "{label} exceeds the {MAX_DOCTOR_MANIFEST_BYTES}-byte bound"
+        )));
+    }
+    let bytes = fs::read(path).map_err(|error| os_error(error.to_string()))?;
+    serde_json::from_slice::<Value>(&bytes)
+        .map_err(|error| value_error(format!("{label} is not valid JSON: {error}")))
+}
+
+/// Native `task_doctor`: diagnose the native execution capabilities and requested inputs
+/// without installing packages, executing target code or submitting a compute job.
+///
+/// Availability is not behavioral verification. Items whose subsystems are not ported
+/// (SLURM scheduler, Python requirement resolution, venv preparation, execution backend and
+/// agent runner diagnostics) report `status: "unavailable"` with an explicit reason.
+pub fn task_doctor(
+    path: &str,
+    manifest: Option<&Value>,
+    manifest_path: Option<&str>,
+    requirements: Option<&Value>,
+    execution_backend: Option<&Value>,
+    runner_argv: Option<&[String]>,
+    check_executor: Option<&Value>,
+) -> Result<Value, String> {
+    if path.trim().is_empty() {
+        return Err(value_error("path is required"));
+    }
+    if manifest.is_some() && manifest_path.is_some() {
+        return Err(value_error(
+            "Give the manifest itself or manifest_path, not both",
+        ));
+    }
+    let root = resolve_absolute(path);
+    let meta = fs::symlink_metadata(&root)
+        .map_err(|_| format!("FileNotFoundError: path not found: {path}"))?;
+    if meta.file_type().is_symlink() {
+        return Err(value_error("path must not be a symbolic link"));
+    }
+    if !meta.is_dir() {
+        return Err(value_error(format!(
+            "path is not a directory: {path}"
+        )));
+    }
+    let mut manifest_detail = Map::new();
+    let mut manifest_provided = false;
+    if let Some(value) = manifest {
+        if !value.is_object() {
+            return Err(value_error("manifest must be an object"));
+        }
+        manifest_provided = true;
+        manifest_detail.insert("source".to_string(), json!("argument"));
+        if let Some(keys) = value.as_object() {
+            manifest_detail.insert("keys".to_string(), json!(keys.len()));
+        }
+    } else if let Some(manifest_path) = manifest_path {
+        let candidate = resolve_absolute(manifest_path);
+        let value = read_json_file(&candidate, "manifest")?;
+        if !value.is_object() {
+            return Err(value_error("manifest must be an object"));
+        }
+        manifest_provided = true;
+        manifest_detail.insert(
+            "source".to_string(),
+            json!(clean_absolute_display(&candidate)),
+        );
+        manifest_detail.insert(
+            "keys".to_string(),
+            json!(value.as_object().map(Map::len).unwrap_or(0)),
+        );
+    }
+    let mut items = Map::new();
+    items.insert(
+        "path".to_string(),
+        json!({
+            "status": "available",
+            "detail": {"path": clean_absolute_display(&root), "is_directory": true},
+        }),
+    );
+    items.insert(
+        "manifest".to_string(),
+        if manifest_provided {
+            json!({"status": "available", "detail": Value::Object(manifest_detail)})
+        } else {
+            json!({"status": "not_requested", "detail": {}})
+        },
+    );
+    let bwrap = crate::verification::detect_bwrap();
+    items.insert(
+        "sandbox".to_string(),
+        json!({
+            "status": "unavailable",
+            "detail": {
+                "mode": "bwrap",
+                "commands": {"bwrap": bwrap.as_ref().map(|path| path.to_string_lossy().into_owned())},
+                "wrapping_implemented": false,
+                "note": "native verifier detects bwrap but does not implement bwrap wrapping; checks run directly with enforcement_notices unless strict_sandbox refuses",
+            },
+        }),
+    );
+    let gpu_info = crate::verification::detect_host_gpus();
+    items.insert(
+        "gpus".to_string(),
+        json!({
+            "status": if gpu_info.count > 0 { "available" } else { "unavailable" },
+            "detail": {
+                "count": gpu_info.count,
+                "devices": gpu_info.devices,
+                "probe": gpu_info.probe,
+            },
+        }),
+    );
+    items.insert(
+        "runtime_provenance".to_string(),
+        json!({
+            "status": "unavailable",
+            "detail": {
+                "preflight_guard": "available",
+                "note": "native verifier provides interpreter-shape and forbidden-native preflight scanning only; no in-process import interception/sitecustomize hook is ported",
+            },
+        }),
+    );
+    items.insert(
+        "check_scheduler".to_string(),
+        json!({
+            "status": "unavailable",
+            "detail": {
+                "commands": {},
+                "configuration": {
+                    "SLURM_CONF": env::var_os("SLURM_CONF").is_some(),
+                    "SLURM_CONF_SERVER": env::var_os("SLURM_CONF_SERVER").is_some(),
+                },
+                "query": "SLURM scheduler integration is not implemented in this native Rust server",
+                "reachable": null,
+                "missing": [],
+                "reason": "scheduler_subsystem_not_ported",
+            },
+        }),
+    );
+    let not_requested = json!({"status": "not_requested", "detail": {}});
+    items.insert(
+        "requirements".to_string(),
+        if requirements.is_some() {
+            json!({
+                "status": "unavailable",
+                "detail": {"reason": "python_requirement_diagnostics_not_ported", "provided": true},
+            })
+        } else {
+            not_requested.clone()
+        },
+    );
+    items.insert(
+        "execution_backend".to_string(),
+        if execution_backend.is_some() {
+            json!({
+                "status": "unavailable",
+                "detail": {"reason": "execution_backend_not_ported", "provided": true},
+            })
+        } else {
+            not_requested.clone()
+        },
+    );
+    items.insert(
+        "runner".to_string(),
+        if runner_argv.is_some() {
+            json!({
+                "status": "unavailable",
+                "detail": {"reason": "agent_runner_try_runners_not_ported", "provided": true},
+            })
+        } else {
+            not_requested.clone()
+        },
+    );
+    items.insert(
+        "check_executor".to_string(),
+        if check_executor.is_some() {
+            json!({
+                "status": "unavailable",
+                "detail": {"reason": "scheduler_check_executor_not_ported", "provided": true},
+            })
+        } else {
+            not_requested
+        },
+    );
+    let mut limitations: Vec<&str> = Vec::new();
+    if requirements.is_some() {
+        limitations.push("requirements were not resolved or installed; Python environment diagnostics are not ported");
+    }
+    if execution_backend.is_some() || runner_argv.is_some() || check_executor.is_some() {
+        limitations.push("execution backend, agent runner and scheduler check-executor diagnostics are not ported");
+    }
+    Ok(json!({
+        "schema_version": SCHEMA_VERSION,
+        "operation": "task_doctor",
+        "path": clean_absolute_display(&root),
+        "status": "diagnosed",
+        "items": Value::Object(items),
+        "limitations": limitations,
+    }))
+}
+
+/// Reduce the native `scope-audit` CLI document into the compact MCP `audit_check_scope`
+/// answer: status, issues, summary counts, attention check names (at most 20), left_out and,
+/// when requested, the full row (`check`) for one named check.
+pub fn audit_check_scope_answer(cli_result: Value, check_name: Option<&str>) -> Result<Value, String> {
+    let object = cli_result
+        .as_object()
+        .ok_or_else(|| value_error("scope-audit output must be a JSON object"))?;
+    let checks = object
+        .get("checks")
+        .and_then(Value::as_array)
+        .ok_or_else(|| value_error("scope-audit output is missing checks"))?;
+    let issues = object
+        .get("issues")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut inspected = 0u64;
+    let mut not_inspected = 0u64;
+    let mut invalid = 0u64;
+    let mut test_node_count = 0u64;
+    let mut import_count = 0u64;
+    let mut retired_imports = 0u64;
+    let mut issue_check_names: Vec<String> = Vec::new();
+    for issue in &issues {
+        if let Some(name) = issue.get("check").and_then(Value::as_str) {
+            if !name.is_empty() && !issue_check_names.iter().any(|seen| seen == name) {
+                issue_check_names.push(name.to_string());
+            }
+        }
+    }
+    let mut attention_names: Vec<String> = Vec::new();
+    for name in &issue_check_names {
+        if !attention_names.iter().any(|seen| seen == name) {
+            attention_names.push(name.clone());
+        }
+    }
+    for check in checks {
+        let status = check.get("status").and_then(Value::as_str).unwrap_or("");
+        match status {
+            "inspected" => inspected += 1,
+            "not_inspected" => not_inspected += 1,
+            "invalid" => invalid += 1,
+            _ => {}
+        }
+        if let Some(nodes) = check.get("test_nodes").and_then(Value::as_array) {
+            test_node_count += nodes.len() as u64;
+        }
+        if let Some(imports) = check.get("imports").and_then(Value::as_array) {
+            import_count += imports.len() as u64;
+            retired_imports += imports
+                .iter()
+                .filter(|import| {
+                    import
+                        .get("retired_capabilities")
+                        .and_then(Value::as_array)
+                        .is_some_and(|caps| !caps.is_empty())
+                })
+                .count() as u64;
+        }
+        if status != "inspected" {
+            if let Some(name) = check.get("name").and_then(Value::as_str) {
+                if !name.is_empty() && !attention_names.iter().any(|seen| seen == name) {
+                    attention_names.push(name.to_string());
+                }
+            }
+        }
+    }
+    let attention_total = attention_names.len() as u64;
+    attention_names.truncate(20);
+    let mut summary = Map::new();
+    summary.insert("checks".to_string(), json!(checks.len()));
+    summary.insert("inspected".to_string(), json!(inspected));
+    summary.insert("not_inspected".to_string(), json!(not_inspected));
+    summary.insert("invalid".to_string(), json!(invalid));
+    summary.insert("test_nodes".to_string(), json!(test_node_count));
+    summary.insert("imports".to_string(), json!(import_count));
+    summary.insert(
+        "retired_imports".to_string(),
+        json!(retired_imports),
+    );
+    summary.insert("attention".to_string(), json!(attention_total));
+    let mut answer = Map::new();
+    answer.insert(
+        "schema_version".to_string(),
+        object
+            .get("schema_version")
+            .cloned()
+            .unwrap_or(json!(SCHEMA_VERSION)),
+    );
+    answer.insert(
+        "operation".to_string(),
+        object
+            .get("operation")
+            .cloned()
+            .unwrap_or(json!("check_scope_audit")),
+    );
+    answer.insert(
+        "status".to_string(),
+        object
+            .get("status")
+            .cloned()
+            .unwrap_or(json!("needs_review")),
+    );
+    answer.insert("issues".to_string(), Value::Array(issues));
+    answer.insert("summary".to_string(), Value::Object(summary));
+    answer.insert("attention".to_string(), json!(attention_names));
+    answer.insert("left_out".to_string(), json!(["checks"]));
+    answer.insert(
+        "limitations".to_string(),
+        object
+            .get("limitations")
+            .cloned()
+            .unwrap_or_else(|| json!([])),
+    );
+    if let Some(wanted) = check_name {
+        let row = checks
+            .iter()
+            .find(|check| check.get("name").and_then(Value::as_str) == Some(wanted))
+            .cloned()
+            .unwrap_or(Value::Null);
+        answer.insert("check".to_string(), row);
+    }
+    Ok(Value::Object(answer))
+}
+
+fn display_starts_with_ci(path: &Path, base: &Path) -> bool {
+    let mut path_components = path.components();
+    for base_component in base.components() {
+        match path_components.next() {
+            Some(component) => {
+                let left = component.as_os_str().to_string_lossy();
+                let right = base_component.as_os_str().to_string_lossy();
+                if cfg!(windows) {
+                    if !left.eq_ignore_ascii_case(&right) {
+                        return false;
+                    }
+                } else if left != right {
+                    return false;
+                }
+            }
+            None => return false,
+        }
+    }
+    true
+}
+
+/// Write a complete discovery document to a new `.json` file outside the repository or under
+/// its `.nanolize` directory, returning the compact answer that names `output_path`, counts the
+/// lists that grow with the project in `summary`, and leaves those parts out under `left_out`.
+pub fn write_discovery_output(full: Value, output: &str, root_path: &str) -> Result<Value, String> {
+    if output.is_empty() || output.contains('\0') {
+        return Err(value_error("output must be a nonempty path"));
+    }
+    if !output.to_ascii_lowercase().ends_with(".json") {
+        return Err(value_error("output must name a new .json file"));
+    }
+    let root_resolved = resolve_absolute(root_path);
+    let root_text = root_resolved.to_string_lossy().into_owned();
+    let root = PathBuf::from(root_text.strip_prefix(r"\\?\").unwrap_or(&root_text));
+    let expanded = expand_user(output);
+    let absolute_output = lexical_absolute(&expanded);
+    if absolute_output
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .is_some_and(|parent| !parent.is_dir())
+    {
+        return Err(os_error(format!(
+            "output directory does not exist: {}",
+            absolute_output
+                .parent()
+                .map(|parent| parent.display().to_string())
+                .unwrap_or_default()
+        )));
+    }
+    if absolute_output.exists() {
+        return Err(value_error(format!(
+            "output file already exists: {}",
+            absolute_output.display()
+        )));
+    }
+    let inside_repository = display_starts_with_ci(&absolute_output, &root);
+    let under_nanolize = display_starts_with_ci(&absolute_output, &root.join(".nanolize"));
+    if inside_repository && !under_nanolize {
+        return Err(value_error(
+            "output must be outside the repository or under its .nanolize directory",
+        ));
+    }
+    let mut bytes = serde_json::to_vec_pretty(&full)
+        .map_err(|error| value_error(format!("cannot encode discovery: {error}")))?;
+    bytes.push(b'\n');
+    fs::write(&absolute_output, bytes).map_err(|error| os_error(error.to_string()))?;
+    let output_display = clean_absolute_display(&absolute_output);
+    let inventory_count = full
+        .get("inventory")
+        .and_then(Value::as_object)
+        .map(Map::len)
+        .unwrap_or(0);
+    let test_files_count = full
+        .get("test_files")
+        .and_then(Value::as_array)
+        .map(Vec::len)
+        .unwrap_or(0);
+    let imports_count = full
+        .get("static_evidence")
+        .and_then(|evidence| evidence.get("imports"))
+        .and_then(Value::as_array)
+        .map(Vec::len)
+        .unwrap_or(0);
+    let import_risks_count = full
+        .get("import_risks")
+        .and_then(Value::as_array)
+        .map(Vec::len)
+        .unwrap_or(0);
+    let mut answer = match full {
+        Value::Object(map) => map,
+        _ => return Err(value_error("discovery document must be a JSON object")),
+    };
+    answer.remove("inventory");
+    answer.remove("test_files");
+    answer.remove("import_risks");
+    if let Some(Value::Object(evidence)) = answer.get_mut("static_evidence") {
+        evidence.remove("imports");
+    }
+    answer.insert("output_path".to_string(), json!(output_display));
+    answer.insert(
+        "summary".to_string(),
+        json!({
+            "inventory": inventory_count,
+            "test_files": test_files_count,
+            "imports": imports_count,
+            "import_risks": import_risks_count,
+        }),
+    );
+    answer.insert(
+        "left_out".to_string(),
+        json!([
+            "inventory",
+            "test_files",
+            "static_evidence.imports",
+            "import_risks"
+        ]),
+    );
+    Ok(Value::Object(answer))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -7913,5 +8635,408 @@ mod tests {
         assert!(operation_identity(Some("not-a-digest"), false).is_err());
         let upper = "A".repeat(64);
         assert!(operation_identity(Some(upper.as_str()), false).is_err());
+    }
+
+    static OPS_TEST_COUNTER: std::sync::atomic::AtomicU64 =
+        std::sync::atomic::AtomicU64::new(0);
+
+    fn ops_temp_dir(label: &str) -> PathBuf {
+        let sequence = OPS_TEST_COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let directory = std::env::temp_dir().join(format!(
+            "subnano-ops-{label}-{}-{sequence}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&directory).expect("create temp test directory");
+        directory
+    }
+
+    #[test]
+    fn stop_capability_preview_controls_live_preview_and_filters_token() {
+        use std::io::{Read as _, Write as _};
+        let root = ops_temp_dir("preview-stop");
+        let preview_id = "0123456789abcdef0123456789abcdef";
+        let directory = root.join(preview_id);
+        fs::create_dir_all(&directory).expect("create preview dir");
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind fake preview");
+        let port = listener.local_addr().expect("listener addr").port();
+        fs::write(
+            directory.join("state.json"),
+            serde_json::to_vec(&json!({
+                "preview_id": preview_id,
+                "status": "ready",
+                "provider": "cloudflare_quick_tunnel",
+                "public_url": "https://example.trycloudflare.com",
+                "control_port": port,
+                "control_token": "config-secret-must-not-leak"
+            }))
+            .expect("state json"),
+        )
+        .expect("write state");
+        fs::write(
+            directory.join("config.json"),
+            serde_json::to_vec(&json!({"control_token": "config-secret-must-not-leak"}))
+                .expect("config json"),
+        )
+        .expect("write config");
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept stop request");
+            let mut buffer = [0u8; 4096];
+            let count = stream.read(&mut buffer).expect("read stop request");
+            let request = String::from_utf8_lossy(&buffer[..count]).into_owned();
+            assert!(request.starts_with("GET /stop HTTP/1.0"), "{request}");
+            assert!(
+                request
+                    .to_ascii_lowercase()
+                    .contains("x-nanolize-control: config-secret-must-not-leak"),
+                "{request}"
+            );
+            let body = serde_json::to_string(&json!({
+                "preview_id": preview_id,
+                "status": "stopped",
+                "control_token": "response-secret-must-not-leak",
+                "provider": "cloudflare_quick_tunnel",
+                "public_url": "https://example.trycloudflare.com"
+            }))
+            .expect("response json");
+            let response = format!(
+                "HTTP/1.0 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            stream
+                .write_all(response.as_bytes())
+                .expect("write stop response");
+        });
+        let result = stop_capability_preview_directory(&directory, preview_id)
+            .expect("stop live preview");
+        handle.join().expect("fake preview server");
+        assert_eq!(result["preview_id"], preview_id);
+        assert_eq!(result["status"], "stopped");
+        assert_eq!(result["provider"], "cloudflare_quick_tunnel");
+        let text = result.to_string();
+        assert!(!text.contains("must-not-leak"));
+        assert!(result.get("control_token").is_none());
+
+        // Already stopped previews return their sanitized local receipt without a control call.
+        let terminal_id = "fedcba9876543210fedcba9876543210";
+        let terminal_dir = root.join(terminal_id);
+        fs::create_dir_all(&terminal_dir).expect("create stopped preview");
+        fs::write(
+            terminal_dir.join("state.json"),
+            serde_json::to_vec(&json!({
+                "preview_id": terminal_id,
+                "status": "stopped",
+                "control_token": "terminal-secret"
+            }))
+            .expect("terminal state"),
+        )
+        .expect("write terminal state");
+        let terminal = stop_capability_preview_directory(&terminal_dir, terminal_id)
+            .expect("idempotent stop");
+        assert_eq!(terminal["status"], "stopped");
+        assert!(!terminal.to_string().contains("terminal-secret"));
+
+        let invalid = stop_capability_preview_directory(&directory, "bad").expect_err("bad id");
+        assert!(invalid.contains("preview_id must be a 32-character preview identifier"));
+        // The public wrapper validates before touching any state directory.
+        assert!(stop_capability_preview("bad").is_err());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn job_state_reads_store_and_verifies_artifact_digest() {
+        use crate::job_runtime::{
+            JobConfig, JobPhase, JobStage, JobStore, OperationRecord, OperationStatus,
+            branch_for_job,
+        };
+        let root = ops_temp_dir("job-state");
+        let job_dir = root.join("job");
+        let branch = branch_for_job("job-1").expect("branch");
+        let config = JobConfig::new("job-1", root.join("repo"), &job_dir, branch, "abc123");
+        let store = JobStore::new(&job_dir);
+        store.init(&config).expect("init job");
+        let journal = store.journal();
+        journal.begin_session("test").expect("begin session");
+        let artifact = store
+            .put_artifact("verification", &json!({"passed": false, "checks": []}))
+            .expect("put artifact");
+        let mut operation = OperationRecord::new("verification", "owner", json!({"x": 1}));
+        operation.artifacts.push(artifact.clone());
+        let operation = operation.with_status(OperationStatus::Ok);
+        journal.append_operation(operation).expect("append op");
+        let mut state = store.read_state().expect("read state");
+        state.phase = JobPhase::Rewriting;
+        state.stage = JobStage::Rewrite;
+        store.write_state(&state).expect("write state");
+
+        let job_dir_text = job_dir.to_string_lossy().into_owned();
+        let answer = job_state(&job_dir_text, false, None).expect("job state");
+        assert_eq!(answer["operation"], "job_state");
+        assert_eq!(answer["job_id"], "job-1");
+        assert_eq!(answer["phase"], "rewriting");
+        assert_eq!(answer["stage"], "rewrite");
+        assert_eq!(answer["terminal"], false);
+        assert_eq!(answer["operations_total"], 1);
+        assert_eq!(answer["operations"].as_array().map(Vec::len), Some(1));
+        assert_eq!(answer["operations_truncated"], false);
+        assert_eq!(answer["operation_counts"]["ok"], 1);
+        assert_eq!(answer["sessions"].as_array().map(Vec::len), Some(1));
+        assert_eq!(answer["artifacts"][0]["id"], artifact.id);
+        assert_eq!(answer["artifacts"][0]["sha256"], artifact.sha256);
+        assert_eq!(answer["next_step"]["action"], "await_candidate");
+        assert_eq!(answer["config"]["job_id"], "job-1");
+
+        let all = job_state(&job_dir_text, true, None).expect("all operations");
+        assert_eq!(all["operations"].as_array().map(Vec::len), Some(1));
+
+        let saved = job_state(&job_dir_text, false, Some(&artifact.id)).expect("artifact");
+        assert_eq!(saved, json!({"passed": false, "checks": []}));
+        let unknown = job_state(&job_dir_text, false, Some("verification-99"))
+            .expect_err("unknown artifact");
+        assert!(unknown.contains("Unknown artifact id verification-99"), "{unknown}");
+
+        // Tampering with the saved artifact breaks the SHA-256 reference check.
+        fs::write(store.artifacts_dir().join("verification-1.json"), b"{}")
+            .expect("tamper artifact");
+        let tampered = job_state(&job_dir_text, false, Some(&artifact.id))
+            .expect_err("tampered artifact rejected");
+        assert!(tampered.contains("Saved evidence artifact changed"), "{tampered}");
+
+        let missing = job_state(&root.join("absent").to_string_lossy(), false, None)
+            .expect_err("missing job dir");
+        assert!(missing.contains("FileNotFoundError"), "{missing}");
+
+        // job_operation "step" on a fresh job advances the deterministic runner one step.
+        let fresh_dir = root.join("fresh-job");
+        let fresh_branch = branch_for_job("job-2").expect("branch");
+        let fresh_config = JobConfig::new("job-2", root.join("repo2"), &fresh_dir, fresh_branch, "def456");
+        JobStore::new(&fresh_dir)
+            .init(&fresh_config)
+            .expect("init fresh job");
+        let stepped = job_operation_step(&fresh_dir.to_string_lossy(), 1).expect("step action");
+        assert_eq!(stepped["operation"], "job_operation");
+        assert_eq!(stepped["action"], "step");
+        assert_eq!(stepped["advanced"], true);
+        assert_eq!(stepped["phase"], "freezing");
+        assert_eq!(stepped["stage"], "freeze");
+        assert_eq!(stepped["state"]["step_count"], 1);
+        assert_eq!(stepped["steps"].as_array().map(Vec::len), Some(1));
+        assert_eq!(stepped["steps"][0]["action"], "begin_freeze");
+        let zero = job_operation_step(&fresh_dir.to_string_lossy(), 0).expect_err("zero count");
+        assert!(zero.contains("count must be between 1 and 1000"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn task_doctor_reports_native_capabilities_and_unported_subsystems() {
+        let root = ops_temp_dir("doctor");
+        let marker = root.join("marker.txt");
+        fs::write(&marker, "x").expect("write marker");
+        let path = root.to_string_lossy().into_owned();
+        let report =
+            task_doctor(&path, None, None, None, None, None, None).expect("task doctor");
+        assert_eq!(report["operation"], "task_doctor");
+        assert_eq!(report["status"], "diagnosed");
+        assert_eq!(report["items"]["path"]["status"], "available");
+        assert_eq!(report["items"]["path"]["detail"]["is_directory"], true);
+        assert_eq!(report["items"]["manifest"]["status"], "not_requested");
+        assert_eq!(report["items"]["sandbox"]["status"], "unavailable");
+        assert_eq!(
+            report["items"]["sandbox"]["detail"]["wrapping_implemented"],
+            false
+        );
+        assert!(report["items"]["gpus"]["detail"]["count"].is_u64());
+        assert_eq!(report["items"]["check_scheduler"]["status"], "unavailable");
+        assert_eq!(report["items"]["check_scheduler"]["detail"]["reachable"], Value::Null);
+        assert!(report["items"]["check_scheduler"]["detail"]["query"]
+            .as_str()
+            .expect("query note")
+            .contains("SLURM"));
+        assert_eq!(
+            report["items"]["runtime_provenance"]["detail"]["preflight_guard"],
+            "available"
+        );
+
+        let with_manifest = task_doctor(
+            &path,
+            Some(&json!({"name": "demo", "capabilities": []})),
+            None,
+            Some(&json!({"python": ">=3.10"})),
+            None,
+            None,
+            None,
+        )
+        .expect("doctor with manifest and requirements");
+        assert_eq!(with_manifest["items"]["manifest"]["status"], "available");
+        assert_eq!(with_manifest["items"]["manifest"]["detail"]["keys"], 2);
+        assert_eq!(with_manifest["items"]["requirements"]["status"], "unavailable");
+        assert!(!with_manifest["limitations"]
+            .as_array()
+            .expect("limitations")
+            .is_empty());
+
+        let manifest_file = root.join("manifest.json");
+        fs::write(&manifest_file, r#"{"name": "disk"}"#).expect("write manifest");
+        let from_file = task_doctor(
+            &path,
+            None,
+            Some(&manifest_file.to_string_lossy()),
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("doctor with manifest_path");
+        assert_eq!(from_file["items"]["manifest"]["status"], "available");
+        assert_eq!(from_file["items"]["manifest"]["detail"]["keys"], 1);
+
+        let both = task_doctor(
+            &path,
+            Some(&json!({})),
+            Some(&manifest_file.to_string_lossy()),
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect_err("both manifest forms rejected");
+        assert!(both.contains("Give the manifest itself or manifest_path, not both"));
+
+        let absent = task_doctor(
+            &root.join("absent").to_string_lossy(),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect_err("missing path");
+        assert!(absent.contains("FileNotFoundError"), "{absent}");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn audit_check_scope_answer_summarizes_attention_and_optional_row() {
+        let cli_result = json!({
+            "schema_version": 1,
+            "operation": "check_scope_inspection",
+            "status": "needs_review",
+            "checks": [
+                {"name": "alpha", "status": "invalid", "test_nodes": [], "imports": [], "adapts": null},
+                {
+                    "name": "beta",
+                    "status": "inspected",
+                    "test_nodes": ["tests/test_b.py"],
+                    "imports": [
+                        {"module": "pkg.old", "retired_capabilities": ["old"]},
+                        {"module": "pkg.kept", "retired_capabilities": []}
+                    ],
+                    "adapts": null
+                },
+                {"name": "gamma", "status": "not_inspected", "test_nodes": [], "imports": [], "adapts": null}
+            ],
+            "issues": [{"code": "check_scope_invalid", "check": "alpha", "detail": "bad"}],
+            "limitations": ["static audit"]
+        });
+        let answer = audit_check_scope_answer(cli_result.clone(), None).expect("audit answer");
+        assert_eq!(answer["status"], "needs_review");
+        assert!(answer.get("checks").is_none());
+        assert!(answer.get("check").is_none());
+        assert_eq!(answer["left_out"], json!(["checks"]));
+        assert_eq!(answer["issues"].as_array().map(Vec::len), Some(1));
+        assert_eq!(answer["limitations"][0], "static audit");
+        assert_eq!(answer["summary"]["checks"], 3);
+        assert_eq!(answer["summary"]["inspected"], 1);
+        assert_eq!(answer["summary"]["not_inspected"], 1);
+        assert_eq!(answer["summary"]["invalid"], 1);
+        assert_eq!(answer["summary"]["test_nodes"], 1);
+        assert_eq!(answer["summary"]["imports"], 2);
+        assert_eq!(answer["summary"]["retired_imports"], 1);
+        assert_eq!(answer["summary"]["attention"], 2);
+        assert_eq!(answer["attention"], json!(["alpha", "gamma"]));
+
+        let with_row = audit_check_scope_answer(cli_result.clone(), Some("beta"))
+            .expect("audit answer with row");
+        assert_eq!(with_row["check"]["name"], "beta");
+        assert_eq!(with_row["check"]["status"], "inspected");
+        assert_eq!(with_row["check"]["imports"].as_array().map(Vec::len), Some(2));
+        let missing_row = audit_check_scope_answer(cli_result, Some("missing"))
+            .expect("missing row is null");
+        assert_eq!(missing_row["check"], Value::Null);
+        assert!(audit_check_scope_answer(json!({"status": "ready"}), None).is_err());
+    }
+
+    #[test]
+    fn write_discovery_output_enforces_location_and_summarizes() {
+        let root = ops_temp_dir("discovery-root");
+        fs::create_dir_all(root.join(".nanolize")).expect("create .nanolize");
+        let full = json!({
+            "schema_version": 1,
+            "operation": "capability_discovery",
+            "root": root.to_string_lossy(),
+            "inventory": {"a.py": {"lines": 1}, "b.py": {"lines": 2}},
+            "test_files": ["tests/test_a.py", "tests/test_b.py"],
+            "static_evidence": {"imports": [{"module": "a"}, {"module": "b"}, {"module": "c"}], "other": true},
+            "import_risks": [{"module": "x"}],
+            "groups": []
+        });
+        let root_text = root.to_string_lossy().into_owned();
+        let inside = root.join("discovery.json");
+        let error = write_discovery_output(
+            full.clone(),
+            &inside.to_string_lossy(),
+            &root_text,
+        )
+        .expect_err("inside repository rejected");
+        assert!(error.contains("outside the repository or under its .nanolize directory"));
+
+        let outside = root
+            .parent()
+            .expect("temp parent")
+            .join(format!("subnano-discovery-{}.json", std::process::id()));
+        let _ = fs::remove_file(&outside);
+        let answer = write_discovery_output(full.clone(), &outside.to_string_lossy(), &root_text)
+            .expect("write discovery outside");
+        assert!(outside.is_file());
+        let written: Value =
+            serde_json::from_slice(&fs::read(&outside).expect("read written")).expect("written json");
+        assert_eq!(written["inventory"].as_object().map(Map::len), Some(2));
+        assert!(answer.get("inventory").is_none());
+        assert!(answer.get("test_files").is_none());
+        assert!(answer.get("import_risks").is_none());
+        assert!(answer["static_evidence"].get("imports").is_none());
+        assert_eq!(answer["static_evidence"]["other"], true);
+        assert_eq!(answer["summary"]["inventory"], 2);
+        assert_eq!(answer["summary"]["test_files"], 2);
+        assert_eq!(answer["summary"]["imports"], 3);
+        assert_eq!(answer["summary"]["import_risks"], 1);
+        assert_eq!(
+            answer["left_out"],
+            json!(["inventory", "test_files", "static_evidence.imports", "import_risks"])
+        );
+        assert!(answer["output_path"]
+            .as_str()
+            .expect("output_path")
+            .ends_with(".json"));
+
+        let exists = write_discovery_output(full.clone(), &outside.to_string_lossy(), &root_text)
+            .expect_err("existing output rejected");
+        assert!(exists.contains("already exists"), "{exists}");
+        let wrong_extension =
+            write_discovery_output(full.clone(), &outside.with_extension("txt").to_string_lossy(), &root_text)
+                .expect_err("non-json rejected");
+        assert!(wrong_extension.contains(".json"), "{wrong_extension}");
+
+        let under_nanolize = root.join(".nanolize").join("discovery.json");
+        let allowed = write_discovery_output(full, &under_nanolize.to_string_lossy(), &root_text)
+            .expect("write under .nanolize");
+        assert!(under_nanolize.is_file());
+        assert!(allowed["output_path"]
+            .as_str()
+            .expect("output_path")
+            .ends_with("discovery.json"));
+
+        let _ = fs::remove_file(&outside);
+        let _ = fs::remove_dir_all(&root);
     }
 }
