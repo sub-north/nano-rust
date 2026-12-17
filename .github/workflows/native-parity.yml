@@ -14,8 +14,12 @@ jobs:
       - name: Build and test native Rust
         shell: pwsh
         run: |
-          cargo test --locked --release --manifest-path rust/Cargo.toml
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $PSNativeCommandUseErrorActionPreference = $false
+          New-Item -ItemType Directory -Force test-evidence | Out-Null
+          cargo test --locked --release --manifest-path rust/Cargo.toml 2>&1 | Tee-Object test-evidence/01-native-rust.log
+          $code = $LASTEXITCODE
+          ./verification/proof.ps1 -Name 'Native Rust suite' -Log test-evidence/01-native-rust.log -ExitCode $code -Output test-evidence/01-native-rust.png
+          if ($code) { exit $code }
           cargo build --locked --release --manifest-path rust/Cargo.toml
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Run pinned upstream tests and CLI oracle
@@ -27,7 +31,20 @@ jobs:
           & $python -m pip install 'mcp>=2.3,<3' 'tiktoken==0.12.0' pywin32
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $env:PYTHONPATH = (Resolve-Path upstream/src).Path
-          & $python -X utf8 -m unittest discover -s upstream/tests -p test_analysis.py
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          & $python -IB -X utf8 verification/verify.py
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $PSNativeCommandUseErrorActionPreference = $false
+          & $python -X utf8 -m unittest discover -s upstream/tests -p test_analysis.py 2>&1 | Tee-Object test-evidence/02-upstream-analysis.log
+          $code = $LASTEXITCODE
+          ./verification/proof.ps1 -Name 'Pinned NVIDIA analysis suite' -Log test-evidence/02-upstream-analysis.log -ExitCode $code -Output test-evidence/02-upstream-analysis.png
+          if ($code) { exit $code }
+          & $python -IB -X utf8 verification/verify.py 2>&1 | Tee-Object test-evidence/03-native-oracle.log
+          $code = $LASTEXITCODE
+          ./verification/proof.ps1 -Name 'Native CLI and Python oracle parity' -Log test-evidence/03-native-oracle.log -ExitCode $code -Output test-evidence/03-native-oracle.png
+          exit $code
+      - name: Retain test logs and proof cards
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-parity-evidence
+          path: test-evidence/
+          if-no-files-found: warn
+
