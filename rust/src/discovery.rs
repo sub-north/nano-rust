@@ -7,6 +7,53 @@ use std::{
 pub static WORDS: LazyLock<Value> = LazyLock::new(|| {
     serde_json::from_str(include_str!("messages.json")).expect("static text resources")
 });
+const AGENT_DIRECTORIES: &[&str] = &[
+    ".claude", ".codex", ".cursor", ".gemini", ".windsurf", ".roo", ".cline",
+    ".clinerules", ".continue", ".aider", ".agents", ".opencode", ".kiro",
+    ".amazonq", ".junie", ".qwen",
+];
+const AGENT_FILES: &[&str] = &[
+    "claude.md", "claude.local.md", "agents.md", "agents.override.md", "agent.md",
+    "gemini.md", "qwen.md", ".cursorrules", ".windsurfrules", ".clinerules",
+    ".roomodes", ".goosehints", ".mcp.json", ".aider.conf.yml", "opencode.json",
+    "opencode.jsonc",
+];
+const TOP_TOOL_DIRECTORIES: &[&str] = &[
+    ".github", ".gitlab", ".gitea", ".forgejo", ".circleci", ".buildkite",
+    ".woodpecker", ".vscode", ".idea", ".zed", ".devcontainer", ".husky",
+    ".githooks", ".lefthook",
+];
+const TOP_TOOL_FILES: &[&str] = &[
+    ".gitlab-ci.yml", ".travis.yml", "appveyor.yml", ".appveyor.yml",
+    "azure-pipelines.yml", "bitbucket-pipelines.yml", ".drone.yml",
+    ".woodpecker.yml", ".woodpecker.yaml", ".gitpod.yml", ".devcontainer.json",
+    "jenkinsfile", ".pre-commit-config.yaml", ".pre-commit-config.yml",
+    "lefthook.yml", "lefthook.yaml", "lefthook.toml", "lefthook.json",
+    ".lefthook.yml", ".lefthook.yaml", ".lefthook.toml", ".lefthook.json",
+];
+fn acted_on(path: &str) -> bool {
+    let parts: Vec<String> = path
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect();
+    if parts.is_empty() {
+        return false;
+    }
+    let last = parts.last().unwrap().as_str();
+    if AGENT_FILES.contains(&last)
+        || parts[..parts.len() - 1]
+            .iter()
+            .any(|part| AGENT_DIRECTORIES.contains(&part.as_str()))
+    {
+        return true;
+    }
+    if parts.len() == 1 {
+        TOP_TOOL_FILES.contains(&last)
+    } else {
+        TOP_TOOL_DIRECTORIES.contains(&parts[0].as_str())
+    }
+}
 fn parent(s: &str) -> &str {
     s.rsplit_once('/').map_or("", |(p, _)| p)
 }
@@ -55,7 +102,7 @@ pub fn discover(repo: &Repo) -> Value {
     let mut groups = serde_json::Map::new();
     let mut docs = vec![];
     let mut tests = vec![];
-    let mut tools = vec![];
+    let mut tools: Vec<String> = vec![];
     let mut symbols = vec![];
     let mut imports = vec![];
     let mut regs = vec![];
@@ -95,9 +142,6 @@ pub fn discover(repo: &Repo) -> Value {
             tests.push(path)
         }
         if !e.source {
-            if e.kind == "source" {
-                tools.push(path)
-            }
             continue;
         }
         total += e.lines;
@@ -192,6 +236,13 @@ pub fn discover(repo: &Repo) -> Value {
             imports.push(item);
         }
     }
+    tools = repo
+        .rows
+        .iter()
+        .filter(|e| !e.test && acted_on(&e.path))
+        .map(|e| e.path.clone())
+        .collect();
+    tools.sort();
     let mut groups: Vec<_> = groups
         .into_iter()
         .map(|(path, lines)| json!({"path":path,"lines":lines}))

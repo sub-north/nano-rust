@@ -48,6 +48,7 @@ fn parse_import(
     text: &str,
     path: &str,
     files: &BTreeSet<&str>,
+    deps: &BTreeSet<String>,
     inside: bool,
 ) -> Option<Value> {
     let string = |n: Node<'_>| &text[n.byte_range()];
@@ -112,8 +113,11 @@ fn parse_import(
         .and_then(|s| target(s, path, files))
         .into_iter()
         .collect();
+    let local = module.is_some_and(|s| s.starts_with('.'))
+        || !targets.is_empty()
+        || module.is_some_and(|m| internal_bare(m, deps));
     let mut row = json!({"path":path,"line":n.start_position().row+1,"end_line":n.end_position().row+1,"module":module,
-        "how":how,"form":form,"type_only":typed,"inside":inside,"local":module.is_some_and(|s|s.starts_with('.')),"local_targets":targets});
+        "how":how,"form":form,"type_only":typed,"inside":inside,"local":local,"local_targets":targets});
     if !names.is_empty() {
         row["names"] = json!(names)
     }
@@ -125,6 +129,27 @@ pub fn append<'a>(
     risks: &mut Vec<Value>,
 ) -> BTreeSet<&'a str> {
     let files: BTreeSet<_> = repo.rows.iter().map(|e| e.path.as_str()).collect();
+    let mut deps = BTreeSet::new();
+    for entry in &repo.rows {
+        if entry.path == "package.json" || entry.path.ends_with("/package.json") {
+            let Some(text) = entry.text.as_deref() else {
+                continue;
+            };
+            let Ok(value) = serde_json::from_str::<Value>(text) else {
+                continue;
+            };
+            for key in [
+                "dependencies",
+                "devDependencies",
+                "peerDependencies",
+                "optionalDependencies",
+            ] {
+                if let Some(table) = value.get(key).and_then(Value::as_object) {
+                    deps.extend(table.keys().cloned());
+                }
+            }
+        }
+    }
     let mut suffixes = BTreeSet::new();
     let mut issues = BTreeMap::new();
     let mut parser = Parser::new();
@@ -166,7 +191,7 @@ pub fn append<'a>(
         };
         let mut stack = vec![(tree.root_node(), false)];
         while let Some((node, inside)) = stack.pop() {
-            if let Some(item) = parse_import(node, text, path, &files, inside) {
+            if let Some(item) = parse_import(node, text, path, &files, &deps, inside) {
                 if item["module"].is_null() {
                     issues.insert(path, "computed");
                 }
@@ -199,4 +224,45 @@ pub fn append<'a>(
        "reason":"The file may import more than its rows say: it could not be read (unread), was not read to its end (incomplete), names a module by an expression (computed), or names something of the project by a name that leads to no file here (alias)."}));
     }
     suffixes
+}
+
+fn package_of(module: &str) -> &str {
+    if module.starts_with('@') {
+        match module.match_indices('/').nth(1) {
+            Some((index, _)) => &module[..index],
+            None => module,
+        }
+    } else {
+        module.split('/').next().unwrap_or(module)
+    }
+}
+
+fn is_package(module: &str, deps: &BTreeSet<String>) -> bool {
+    if let Some(colon) = module.find(':') {
+        let scheme = &module[..colon];
+        if !scheme.is_empty()
+            && scheme.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+            && scheme
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+        {
+            return true;
+        }
+    }
+    const BUILTINS: &[&str] = &[
+        "assert", "async_hooks", "buffer", "child_process", "cluster", "console",
+        "constants", "crypto", "dgram", "diagnostics_channel", "dns", "domain",
+        "events", "fs", "http", "http2", "https", "inspector", "module", "net",
+        "os", "path", "perf_hooks", "process", "punycode", "querystring", "readline",
+        "repl", "sea", "sqlite", "stream", "string_decoder", "sys", "test", "timers",
+        "tls", "trace_events", "tty", "url", "util", "v8", "vm", "wasi",
+        "worker_threads", "zlib",
+    ];
+    let first = module.split('/').next().unwrap_or(module);
+    BUILTINS.contains(&first) || deps.contains(package_of(module))
+}
+
+fn internal_bare(module: &str, deps: &BTreeSet<String>) -> bool {
+    let bare = !module.is_empty() && !module.starts_with('.') && !module.starts_with('/');
+    bare && !is_package(module, deps)
 }
