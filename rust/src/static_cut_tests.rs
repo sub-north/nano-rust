@@ -88,7 +88,7 @@ fn directive(line:&str)->Option<(bool,String)>{
 }
 
 // POSIX normalization for matching inventory names only. Never opens an include.
-fn posix_norm(path:&str)->String{
+pub(crate) fn posix_norm(path:&str)->String{
     let absolute=path.starts_with('/');
     let prefix=if path.starts_with("//")&&!path.starts_with("///"){"//"}else if absolute{"/"}else{""};
     let mut components=Vec::new();
@@ -147,14 +147,18 @@ pub(crate) fn fresh_cut(repo:&crate::snapshot::Repo,source:&Value)->Result<Value
 
 pub(crate) fn validate_saved(cut:&Value,source:&Value)->Result<()>{
     const RULE_SHAPE:&str="scopes names the rule a plan is cut by, the most tokens a scope holds (a whole number from 1) and what its C and C++ files include";
-    const EDGE_SHAPE:&str="file_imports names, for files of the inventory, the other files of the inventory they import";
     let obj=cut.as_object().context(RULE_SHAPE)?;
     ensure!(obj.keys().all(|key|matches!(key.as_str(),"rule"|"max_tokens"|"includes"))
         &&cut["max_tokens"].as_u64().is_some_and(|n|n>=1),"{RULE_SHAPE}");
     ensure!(cut["rule"].as_u64()==Some(CUT_RULE),"Unsupported frozen static cut rule on test-only route");
-    if let Some(includes)=obj.get("includes"){
-        let names=source.as_object().context("Missing own native production inventory")?;
-        let mapping=includes.as_object().context(EDGE_SHAPE)?;
+    if let Some(includes)=obj.get("includes"){validate_edges(includes,source)?;}
+    Ok(())
+}
+
+pub(crate) fn validate_edges(edges:&Value,source:&Value)->Result<()>{
+    const EDGE_SHAPE:&str="file_imports names, for files of the inventory, the other files of the inventory they import";
+    let names=source.as_object().context("Missing own native production inventory")?;
+    let mapping=edges.as_object().context(EDGE_SHAPE)?;
         for (name,targets) in mapping {
             ensure!(names.contains_key(name),"{EDGE_SHAPE}");
             let targets=targets.as_array().filter(|rows|!rows.is_empty()).context(EDGE_SHAPE)?;
@@ -165,6 +169,5 @@ pub(crate) fn validate_saved(cut:&Value,source:&Value)->Result<()>{
                 prior=Some(target);
             }
         }
-    }
     Ok(())
 }
