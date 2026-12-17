@@ -24,7 +24,6 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 struct Session {
-    dir: PathBuf,
     host: String,
     token: String,
     activity: Mutex<(Instant, bool, bool)>,
@@ -39,11 +38,11 @@ fn assets(path: &str) -> Option<(&'static str, &'static [u8])> {
         "/icon.png" => ("image/png", include_bytes!("../../icon.png")),
         "/theme.css" => (
             "text/css",
-            include_bytes!("../../upstream/src/nanolize/assets/theme.css"),
+            include_bytes!("../../assets/viewer/theme.css"),
         ),
         "/fonts.css" => (
             "text/css",
-            include_bytes!("../../upstream/src/nanolize/assets/theme-assets.css"),
+            include_bytes!("../../assets/viewer/theme-assets.css"),
         ),
         _ => return None,
     })
@@ -107,8 +106,7 @@ async fn api(
         return StatusCode::BAD_REQUEST.into_response();
     }
     let _guard = s.serial.lock().await;
-    let dir = s.dir.clone();
-    let result = tokio::task::spawn_blocking(move || engine::operate(&dir, &action, data)).await;
+    let result = tokio::task::spawn_blocking(move || engine::operate(&action, data)).await;
     let message = match result {
         Ok(Ok(payload)) => {
             return ([(header::CACHE_CONTROL, "no-store")], Json(payload)).into_response();
@@ -171,10 +169,8 @@ fn acquire(dir: &FsPath) -> Result<Option<File>> {
 }
 
 pub async fn run(test_server: bool) -> Result<()> {
-    let dir = engine::app_dir()?;
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let shared = Arc::new(Session {
-        dir,
         host: listener.local_addr()?.to_string(),
         token: format!(
             "{:032x}{:032x}",

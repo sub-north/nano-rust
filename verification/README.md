@@ -1,25 +1,27 @@
 # Native port verification
 
-The release build passed 25 comparisons against the Python implementation, seven Rust tests and Clippy with warnings denied. The headless Helium workflow also passed with the application process restricted to Windows System32 on PATH. The test browser exercised the native server's self-analysis, viewer, map replacement, selection export, invalid path handling and shutdown.
-
-The checkout used for the self-test contained 244 source files with 200,279 lines, 6,769 functions and 1,433 Python import edges. Both implementations counted 2,313 review candidates. The top 100 agreed in order. The rendered planner HTML matched byte for byte on the self-test, included word counter and generated draft.
-
-## Repeat the tests
-
-The default Rust suite runs without Python.
+The default build and Rust tests run without the original Python source. Two Windows filesystem tests require permission to create symbolic links. GitHub's Windows runner runs the full suite.
 
 ```powershell
 cargo test --locked --release --manifest-path rust/Cargo.toml
-cargo clippy --locked --release --manifest-path rust/Cargo.toml --all-targets -- -D warnings
+cargo build --locked --release --manifest-path rust/Cargo.toml
 ```
 
-The optional comparison suite uses Python 3.11 to run the original library. Run it from the checkout after building the executable.
+## Compare with Nanolize
+
+From the repository root, use a new destination outside the checkout. The script exports only the historical `upstream` tree from commit `506bca060fc2ab2adf97c5b8c674976a054d35a0`. This is the reference previously shipped by Sub Nano Rust, including its Windows signal compatibility change. The helper verifies the tree ID and refuses to overwrite an existing directory. A shallow checkout may need the fetch command printed by the helper.
 
 ```powershell
 uv venv --python 3.11 --no-project .venv
-uv pip install --python .venv/Scripts/python.exe "mcp>=2.3,<3" "tiktoken==0.12.0"
-& .\.venv\Scripts\python.exe -IB -X utf8 .\verification\verify.py
+uv pip install --python .venv/Scripts/python.exe "mcp>=2.3,<3" "tiktoken==0.12.0" pywin32
+$env:NANOLIZE_REFERENCE = Join-Path (Split-Path $PWD -Parent) "nanolize-reference"
+& .\.venv\Scripts\python.exe verification/prepare_reference.py $env:NANOLIZE_REFERENCE
+& .\.venv\Scripts\python.exe -IB -X utf8 verification/verify.py
 ```
+
+For repeat comparisons reuse that directory and skip preparation. To inspect the Python implementation in the desktop viewer, choose the exported src/nanolize folder and load verification/self-map.json. The built-in self-scan instead uses the Rust desktop modules.
+
+The specialized historical checks below use an ignored upstream directory. Run verification/prepare_reference.py without a destination once for those checks, as CI does. The original package stays out of the Git checkout by default. Run individual experimental workflows manually from Actions after they reach the default branch. The standard parity workflow runs on the standalone branch, main and pull requests to main.
 
 The first optional argument overrides the executable and the second sets the output directory. The default output is `rust/target/verification`. Each run writes `results.json`, `self-inspection.json` and a fresh `self-plan.html`. The tracked `verification/results.json` and original benchmark image and data are historical results for the hybrid build.
 

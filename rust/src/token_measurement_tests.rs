@@ -116,7 +116,7 @@ fn measure_reading_source(
     ensure!(root.canonicalize()?==Path::new(&repo.root).canonicalize()?,"Token snapshot belongs to another repository");
     ensure!(repo.warnings.is_empty()||proof.is_some_and(|finding|finding.warnings_belong_to(repo)),"Native snapshot has findings outside the frozen measurement subset");
     ensure!(crate::discovery::WORDS["tokenizer"]==rules["tokenizer"],"Missing or changed frozen source/configuration token policy");
-    let vocab=Path::new(env!("CARGO_MANIFEST_DIR")).join("../upstream/src/nanolize/tokenizer/cl100k_base.tiktoken");
+    let vocab=Path::new(env!("CARGO_MANIFEST_DIR")).join("../verification/fixtures/tokenizer/cl100k_base.tiktoken");
     let pinned=fs::read(&vocab).context("Missing vendored reference rank file")?;
     ensure!(crate::snapshot::sha(&pinned)==rules["tokenizer"]["ranks_sha256"].as_str().unwrap(),
         "Vendored reference rank file digest changed");

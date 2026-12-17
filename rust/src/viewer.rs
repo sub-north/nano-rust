@@ -1,11 +1,11 @@
-// Static HTML assembly mirrors the vendored viewer.py. Substitute only original template tokens.
+// Static HTML assembly mirrors the original viewer.py. Substitute only original template tokens.
 use anyhow::Result;
 use serde::Serialize;
 use serde_json::{Value, json, ser::Formatter};
 use std::io::{self, Write};
 macro_rules! asset {
     ($file:literal) => {
-        include_str!(concat!("../../upstream/src/nanolize/assets/", $file))
+        include_str!(concat!("../../assets/viewer/", $file))
     };
 }
 struct Spaced;

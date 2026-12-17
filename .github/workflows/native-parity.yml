@@ -1,7 +1,9 @@
 name: Native Rust parity
 on:
   push:
-    branches: ['parity/native-strict-json', 'parity/native-workflow-integration']
+    branches: [main, test/standalone-rust]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 permissions:
   contents: read
@@ -28,6 +30,7 @@ jobs:
           $subsystem = $LASTEXITCODE
           ./verification/proof.ps1 -Name 'Generated PE default GUI subsystem' -Log test-evidence/02a-gui-subsystem.log -ExitCode $subsystem -Output test-evidence/02a-gui-subsystem.png
           if ($subsystem) { exit $subsystem }
+      - uses: ./.github/actions/reference
       - name: Run native CLI oracle (Windows)
         shell: pwsh
         run: |
@@ -81,6 +84,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: ./.github/actions/reference
       - name: Run the unmodified upstream analysis suite (Linux)
         shell: bash
         run: |

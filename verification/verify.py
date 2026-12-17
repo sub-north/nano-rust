@@ -10,7 +10,10 @@ app = here.parent
 exe = Path(sys.argv[1]).resolve() if len(sys.argv)>1 else app / "rust/target/release/sub-nano-rust.exe"
 output = Path(sys.argv[2]).resolve() if len(sys.argv)>2 else app / "rust/target/verification"
 output.mkdir(parents=True,exist_ok=True)
-engine = app / "upstream/src/nanolize"
+reference = Path(os.environ.get("NANOLIZE_REFERENCE", app / "upstream")).resolve()
+engine = reference / "src/nanolize"
+if not (engine / "__init__.py").is_file():
+    raise SystemExit("Run verification/prepare_reference.py first or set NANOLIZE_REFERENCE.")
 sys.path.insert(0, str(engine.parent))
 from nanolize.analysis import inspect_repository
 from nanolize.capabilities import discover_capabilities, plan_capabilities
@@ -169,7 +172,7 @@ def planner(label,root,manifest):
     return html
 
 def check():
-    example = app / "upstream/examples/capability_project"
+    example = reference / "examples/capability_project"
     stats, discovery = scan("Nanolize",engine)
     (output/"self-inspection.json").write_text(json.dumps(stats,indent=2),encoding="utf-8")
     original = planner("Nanolize",engine,json.loads((here/"self-map.json").read_text()))

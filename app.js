@@ -67,14 +67,22 @@ async function scan(path,map=null){
   $("recent").hidden=false;
   $("name").textContent=repo.split(/[\\/]/).pop();
   $("stats").replaceChildren();
-  for (const [title,count] of [["Source files",i.metrics.source_files],["Source lines",i.metrics.source_lines],
-      ["Functions",i.metrics.function_count],["Review candidates",i.candidate_count]]){
+  const hasPython=i.source_extensions[".py"] || i.source_extensions[".pyi"];
+  const stats=[["Source files",i.metrics.source_files],["Source lines",i.metrics.source_lines]];
+  if(hasPython) stats.push(["Python functions",i.metrics.function_count],["Review candidates",i.candidate_count]);
+  else stats.push(["File types",Object.keys(i.source_extensions).length],["Test files",d.test_files.length]);
+  for (const [title,count] of stats){
     const item=document.createElement("div"), value=document.createElement("b");
     value.textContent=count.toLocaleString();item.append(value,title);$("stats").append(item);
   }
   const warnings=[...new Set([...i.warnings,...d.warnings])];
   $("warning").hidden=i.complete && d.complete && !warnings.length;
   $("warning").textContent="Review scan coverage. "+warnings.slice(0,3).map(x=>typeof x==="string"?x:JSON.stringify(x)).join(" ");
+  if(!hasPython && i.metrics.source_files){
+    $("warning").hidden=false;
+    $("warning").textContent="File inventory and planning are available. Function analysis requires Python source."+
+      (warnings.length ? " "+$("warning").textContent : "");
+  }
   selectTab("files");show("scan");
 }
 function selectTab(id){
@@ -136,7 +144,7 @@ $("browse").onclick=()=>task("Choose a repository…",async()=>{const {path}=awa
 $("paste").onclick=()=>{$("pathForm").hidden=!$("pathForm").hidden;$("path").focus()};
 $("pathForm").onsubmit=event=>{event.preventDefault();task("Opening repository…",()=>scan($("path").value))};
 $("example").onclick=()=>task("Opening example…",async()=>{const ex=await api("example");await scan(ex.path,ex.manifest);await openPlan()});
-$("self").onclick=()=>task("Opening Nanolize…",async()=>{const ex=await api("self");await scan(ex.path,ex.manifest)});
+$("self").onclick=()=>task("Opening Sub Nano Rust…",async()=>{const ex=await api("self");await scan(ex.path,ex.manifest)});
 $("refresh").onclick=()=>task("Refreshing…",()=>scan(repo,manifest));
 $("import").onclick=()=>$("file").click();
 $("plan").onclick=()=>task("Opening planner…",()=>openPlan());

@@ -1,0 +1,9 @@
+name: Prepare pinned Nanolize comparison source
+description: Export the historical Python tree for verification only
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        git fetch --no-tags --depth=1 origin 506bca060fc2ab2adf97c5b8c674976a054d35a0
+        python verification/prepare_reference.py

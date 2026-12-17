@@ -9,9 +9,7 @@ Ecclesiastes 1:9 (attributed to Qoheleth, the Teacher).
 
 Part of the Sub Nano family: [Rust](https://github.com/sub-north/sub-nano-rust) | [CPP](https://github.com/sub-north/sub-nano-cpp) | [Ultra](https://github.com/sub-north/sub-nano-ultra). Each repository can be used independently.
 
-This repository contains the native Rust desktop port of NVIDIA Nanolize. Its optional Zword experimental branch is a separate workstream, not the desktop app benchmark.
-
-The desktop app scans repositories, discovers source evidence, builds capability plans and renders the original [NVlabs Nanolize](https://github.com/NVlabs/nanolize) viewer without a Python installation. This branch uses a separate Helium profile and window title so it can run alongside the hybrid app.
+Sub Nano Rust is an independent Windows desktop app based on [NVlabs Nanolize](https://github.com/NVlabs/nanolize). One EXE contains the Rust scanner, planner, desktop interface, original viewer and built-in projects. Helium provides the app window. Building and running the desktop app requires no Python installation, reference checkout or sibling repository.
 
 ## Build and run on Windows
 
@@ -22,7 +20,7 @@ cargo build --release --locked --manifest-path rust/Cargo.toml
 & .\rust\target\release\sub-nano-rust.exe
 ```
 
-Run from the checkout to use **Analyze Nanolize** and **Open example**. These actions read the vendored source and sample as data. For a relocated build, keep the repository folder named `Nanolize` beside the executable to retain these actions. The original HTML, scripts, fonts and styles are embedded at compile time.
+Copy the EXE anywhere on the same Windows machine. **Analyze Sub Nano Rust** inventories the embedded Rust desktop modules and builds a file-based plan. Rust files support inventory and planning. Function analysis and review candidates focus on Python. **Open example** loads the original small word-counter fixture as data. Both projects work in memory and offline.
 
 **Choose folder** inspects a local directory. **Open planner** creates a draft from the source paths. **Load map** accepts a schema 1 JSON map. The viewer exports decisions without executing any check or editing the repository.
 
@@ -37,6 +35,10 @@ Run from the checkout to use **Analyze Nanolize** and **Open example**. These ac
 | `planner.rs`, `viewer.rs` | Schema 1 plans, cl100k token budgets, scope data and safe HTML assembly |
 | `engine.rs`, `desktop.rs` | Local API, folder picker, session lifetime and single-instance app window |
 
-The upstream Python package remains available as a test oracle and a scan target. The desktop executable has no Python bridge. See [verification](verification/README.md) for commands, results and coverage limits. The older benchmark files describe the hybrid build only.
+## Verify against the original
 
-[Apache-2.0](LICENSE). This Rust port preserves the [upstream license](upstream/LICENSE), NVIDIA copyright and [embedded-font notices](upstream/src/nanolize/assets/theme-fonts-LICENSE.txt).
+[Verification instructions](verification/README.md) explain how to export the exact historical Nanolize source separately and compare inspection results, discovery, plans and rendered HTML. The verification scripts and frozen test inputs are development tools. The desktop build excludes them. Earlier benchmark results cover different builds.
+
+## Credits
+
+[Apache-2.0](LICENSE). The original viewer and sample are from NVIDIA Nanolize. See [NVIDIA license](assets/NVIDIA-LICENSE.txt), [font notices](assets/viewer/theme-fonts-LICENSE.txt) and [tokenizer attribution](verification/fixtures/tokenizer/README.md).

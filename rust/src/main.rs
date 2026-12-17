@@ -79,10 +79,9 @@ use serde_json::Value;
 
 #[cfg(windows)]
 fn request() -> Result<()> {
-    let app = engine::app_dir()?;
     let data: Value = strict_records::read(std::io::stdin().lock(), strict_records::MAX_REQUEST_BYTES)?;
     let action = data["action"].as_str().unwrap_or_default().to_owned();
-    let output = engine::operate(&app, &action, data)?;
+    let output = engine::operate(&action, data)?;
     serde_json::to_writer(std::io::stdout().lock(), &output)?;
     Ok(())
 }

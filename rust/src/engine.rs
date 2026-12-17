@@ -5,28 +5,52 @@ use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
 };
-pub fn app_dir() -> Result<PathBuf> {
-    let exe = std::env::current_exe()?;
-    let parent = exe.parent().context("Missing application directory")?;
-    for candidate in [
-        parent.join("Nanolize"),
-        parent.to_path_buf(),
-        parent.join("../../.."),
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".."),
-    ] {
-        if candidate
-            .join("upstream/examples/capability_project/capabilities.json")
-            .is_file()
-            && candidate.join("verification/self-map.json").is_file()
-        {
-            let full = candidate.canonicalize()?;
-            return Ok(PathBuf::from(
-                full.to_string_lossy().trim_start_matches(r"\\?\"),
-            ));
-        }
-    }
-    Ok(parent.to_path_buf())
+// These virtual roots never touch the filesystem or execute sample code.
+const SELF: &str = "builtin://Sub Nano Rust";
+const EXAMPLE: &str = "builtin://Word counter";
+macro_rules! files {
+    ($prefix:literal, $($file:literal),+ $(,)?) => {
+        &[$(($file, include_bytes!(concat!($prefix, $file)) as &[u8])),+]
+    };
 }
+fn project(path: &Value, scope: &str) -> Result<snapshot::Repo> {
+    let files: &[(&str, &[u8])] = match path.as_str() {
+        Some(SELF) => files!(
+            "",
+            "analysis.rs",
+            "core_assets.rs",
+            "desktop.rs",
+            "discovery.rs",
+            "engine.rs",
+            "main.rs",
+            "node.rs",
+            "operation_identity.rs",
+            "planner.rs",
+            "read_only_cli.rs",
+            "snapshot.rs",
+            "strict_records.rs",
+            "syntax.rs",
+            "viewer.rs"
+        ),
+        Some(EXAMPLE) => files!(
+            "../../examples/capability_project/",
+            "capabilities.json",
+            "core.py",
+            "report.py",
+            "shared.py",
+            "tests/check_core.py",
+            "tests/check_report.py",
+            "tests/check_shared.py"
+        ),
+        _ => return snapshot::read(&repository(path)?, scope),
+    };
+    ensure!(
+        scope == ".",
+        "Built-in projects support whole-project inspection only"
+    );
+    Ok(snapshot::embedded(path.as_str().unwrap(), files))
+}
+
 fn repository(value: &Value) -> Result<PathBuf> {
     let raw = value
         .as_str()
@@ -86,7 +110,7 @@ fn draft(root: &Path, inventory: &Value) -> Result<Value> {
     )
 }
 
-pub fn operate(app: &Path, action: &str, mut data: Value) -> Result<Value> {
+pub fn operate(action: &str, mut data: Value) -> Result<Value> {
     match action {
         "identity" => return crate::operation_identity::report(&data),
         "browse" => {
@@ -94,22 +118,16 @@ pub fn operate(app: &Path, action: &str, mut data: Value) -> Result<Value> {
                 json!({"path":rfd::FileDialog::new().set_title("Open repository").pick_folder()}),
             );
         }
-        "example" | "self" => {
-            let (root, map) = if action == "example" {
-                (
-                    "upstream/examples/capability_project",
-                    "upstream/examples/capability_project/capabilities.json",
-                )
-            } else {
-                ("upstream/src/nanolize", "verification/self-map.json")
-            };
-            let manifest: Value = serde_json::from_slice(&std::fs::read(app.join(map))?)?;
-            return Ok(json!({"path":app.join(root),"manifest":manifest}));
+        "example" => {
+            let manifest: Value = serde_json::from_str(include_str!(
+                "../../examples/capability_project/capabilities.json"
+            ))?;
+            return Ok(json!({"path":EXAMPLE,"manifest":manifest}));
         }
+        "self" => return Ok(json!({"path":SELF,"manifest":null})),
         "plan" | "scan" | "inspect" | "discover" => {}
         _ => bail!("Unknown action"),
     }
-    let root = repository(&data["path"])?;
     let limit = match data.get("limit") {
         None => 100,
         Some(v) => v
@@ -125,10 +143,10 @@ pub fn operate(app: &Path, action: &str, mut data: Value) -> Result<Value> {
         scope == "." || action == "inspect",
         "Scope is supported only for inspection"
     );
-    let repo = snapshot::read(&root, scope)?;
+    let repo = project(&data["path"], scope)?;
     if action == "plan" {
         let map = if data["manifest"].is_null() {
-            draft(&root, &repo.inventory())?
+            draft(Path::new(&repo.root), &repo.inventory())?
         } else {
             data["manifest"].take()
         };

@@ -304,8 +304,34 @@ pub fn read(root: &Path, scope: &str) -> Result<Repo> {
             raw.len() as u64 == size,
             "File changed while scanning {path}"
         );
+        repo.add_file(path, ext, kind, &raw);
+    }
+    Ok(repo)
+}
+
+pub fn embedded(root: &str, files: &[(&str, &[u8])]) -> Repo {
+    let mut repo = Repo {
+        root: root.into(),
+        scope: ".".into(),
+        head: None,
+        rows: vec![],
+        warnings: vec![],
+        omitted: BTreeSet::new(),
+        notes: vec![],
+    };
+    for &(path, raw) in files {
+        let name = path.rsplit('/').next().unwrap();
+        let ext = path.rsplit('.').next().unwrap();
+        repo.add_file(path.into(), ext.into(), kind(path, name, ext), raw);
+    }
+    repo
+}
+
+impl Repo {
+    fn add_file(&mut self, path: String, ext: String, kind: &'static str, raw: &[u8]) {
+        let name = path.rsplit('/').next().unwrap();
         let py = matches!(ext.as_str(), "py" | "pyi");
-        let text = decode(&raw, py);
+        let text = decode(raw, py);
         let facts = if py {
             let parsed = text
                 .as_ref()
@@ -314,7 +340,7 @@ pub fn read(root: &Path, scope: &str) -> Result<Repo> {
             match parsed {
                 Ok(f) => Some(f),
                 Err(reason) => {
-                    repo.warnings
+                    self.warnings
                         .push(format!("Python analysis unavailable for {path}: {reason}"));
                     None
                 }
@@ -355,9 +381,9 @@ pub fn read(root: &Path, scope: &str) -> Result<Repo> {
         } else {
             format!(".{ext}")
         };
-        repo.rows.push(Entry {
+        self.rows.push(Entry {
             path,
-            sha: sha(&raw),
+            sha: sha(raw),
             bytes: raw.len(),
             text,
             lines,
@@ -368,7 +394,6 @@ pub fn read(root: &Path, scope: &str) -> Result<Repo> {
             ext,
         });
     }
-    Ok(repo)
 }
 impl Repo {
     pub fn snapshot(&self) -> Result<Snapshot> {

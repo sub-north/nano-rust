@@ -4,7 +4,7 @@
 
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
-use std::{io::Write, path::{Path, PathBuf}};
+use std::{io::Write, path::PathBuf};
 
 const HELP: &str = "\
 Usage: sub-nano-rust inspect [PATH] [--scope DIR] [--limit N] [--json]
@@ -36,7 +36,7 @@ fn write_result(command: &str, args: &[String], stdout: &mut impl Write, stderr:
             return Ok(2);
         }
     };
-    let report = crate::engine::operate(Path::new("."), command, json!({
+    let report = crate::engine::operate(command, json!({
         "path": path, "scope": scope, "limit": limit, "entrypoints": entrypoints,
     }));
     let report = match report {

@@ -15,7 +15,7 @@ impl Fixture {
     }
     fn request(&self, action: &str, mut data: Value) -> anyhow::Result<Value> {
         data["path"] = json!(self.0);
-        engine::operate(&self.0, action, data)
+        engine::operate(action, data)
     }
 }
 impl Drop for Fixture {
@@ -76,4 +76,15 @@ fn reject_unknown_parent_and_cycle() {
             {"id":"child","label":"Child","parent":"core"}]});
         assert!(f.request("plan", json!({"manifest":spec})).is_err());
     }
+}
+#[test]
+fn embedded_projects_scan_and_plan_without_disk_paths() {
+    for (action, file) in [("self", "engine.rs"), ("example", "core.py")] {
+        let project = engine::operate(action, json!({})).unwrap();
+        let scan = engine::operate("scan", project.clone()).unwrap();
+        assert!(scan["discovery"]["inventory"].get(file).is_some());
+        let plan = engine::operate("plan", project).unwrap();
+        assert!(plan["html"].as_str().unwrap().contains("nanolize-data"));
+    }
+    assert!(engine::operate("scan", json!({"path":"builtin://other"})).is_err());
 }

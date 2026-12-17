@@ -1,7 +1,5 @@
 name: Pinned knowledge package oracle
 on:
-  push:
-    branches: ['parity/native-knowledge-oracle']
   workflow_dispatch:
 permissions:
   contents: read
@@ -11,6 +9,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: ./.github/actions/reference
       - name: Generate real upstream knowledge package cases
         shell: bash
         run: |

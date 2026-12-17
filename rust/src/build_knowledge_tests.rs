@@ -26,7 +26,7 @@ const GRAPH_ENRICHMENT:&str="A graph-contract manifest takes no enrichment: its 
 const STALE:&str="Knowledge capability semantics are stale. Remove the old knowledge field, review independent enrichment, and rebuild the library explicitly.";
 const EARLIER:&str="This was written by an earlier version of nanolize: the knowledge holds test facts. This version writes no test facts and lends the original's source to every author call, and it reads no plan, job, bundle or report of the earlier kind. Use the version that wrote it, or start a new run with this one.";
 static PUBLIC_PROMPTS:LazyLock<Value>=LazyLock::new(||serde_json::from_str(include_str!(
-    "../../upstream/src/nanolize/prompts/prompts.json")).expect("embedded pinned public knowledge catalog"));
+    "../../verification/fixtures/prompts/prompts.json")).expect("embedded pinned public knowledge catalog"));
 pub(super) fn prompt(key:&str)->Result<String>{
     let lines=PUBLIC_PROMPTS["prompts"][key]["text"].as_array().context("Missing pinned knowledge prompt")?;
     lines.iter().map(|line|{
