@@ -7,3 +7,10 @@ __pycache__/
 *.exe
 /verification/self-plan.html
 /verification/self-inspection.json
+/.zword
+/.tmp
+*.log
+*.log.*
+logs/
+/benchmarks/**/bin/
+/benchmarks/**/obj/
