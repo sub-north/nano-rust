@@ -238,9 +238,15 @@ pub(crate) fn projection(case:&Value,rules:&Value)->Result<Value>{
     let baseline=json!({"source_files":listed.len(),"source_lines":original_lines,
         "source_tokens":measured["source_tokens"],"configuration_tokens":config,"total_tokens":baseline_total,
         "tokenizer":measured["tokenizer"],"metric":"tokens","complete":measured["complete"]});
-    Ok(json!({"selection":selected,"source_budget":budget,"baseline":baseline,
+    let mut result=json!({"selection":selected,"source_budget":budget,"baseline":baseline,
         "protected_configuration_files":config_paths,"complete":measured["complete"],"warnings":measured["warnings"],
-        "author_budget":author,"carried_paths":carried,"carried_paths_measured":with_measured,"normalized_carry":carry}))
+        "author_budget":author,"carried_paths":carried,"carried_paths_measured":with_measured,"normalized_carry":carry});
+    if case["with_check_scope"]==true {
+        // Behavior-red: the old desktop report keeps every scope's checks.
+        result["checks"]=live["checks"].clone();
+        result["unverified_capabilities"]=live["unverified_capabilities"].clone();
+    }
+    Ok(result)
 }
 
 pub(crate) fn matches_receipt(actual:&Value,row:&Value)->Result<()>{

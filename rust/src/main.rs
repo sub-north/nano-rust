@@ -33,6 +33,8 @@ mod token_measurement_tests;
 mod selected_carry_budget_tests;
 #[cfg(test)]
 mod replan_chain_tests;
+#[cfg(test)]
+mod selected_checks_tests;
 #[cfg(any(test, all(windows, feature="native-knowledge-cli")))]
 mod knowledge_envelope;
 #[cfg(test)]
