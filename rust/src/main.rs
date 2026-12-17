@@ -18,6 +18,8 @@ mod strict_records;
 mod knowledge_envelope;
 #[cfg(test)]
 mod knowledge_envelope_tests;
+#[cfg(test)]
+mod knowledge_directory_tests;
 use anyhow::Result;
 use serde_json::Value;
 
