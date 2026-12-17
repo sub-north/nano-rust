@@ -4,9 +4,21 @@
 //! - `initialize` (protocol version negotiation over MCP `2024-11-05`, `2025-03-26`, and
 //!   `2025-06-18`, with `capabilities: {"tools": {}}` and `serverInfo.version: "1.0"`),
 //!   `notifications/initialized` (no response), `ping` (`{}`), `tools/list`, and `tools/call`.
-//! - A registry-driven `ToolRegistry` trait with an in-memory `InMemoryRegistry` and two
-//!   small placeholder example tools (`echo`, `identity`) used by the tests. These are not
-//!   Nanolize's operation catalog.
+//! - The native 51-operation catalog (`operations` module), re-exported here as
+//!   `operation_catalog()` and `operation_catalog_digest()`, and the production registry
+//!   `operation_registry()`. `tools/list` advertises all 51 tools with MCP camelCase fields
+//!   (`name`, `description`, `inputSchema`, `outputSchema`, `annotations`) in the original
+//!   Python MCP server's registration order (`MCP_TOOL_ORDER`).
+//! - `serve_stdio()`: serves the production registry over the process's real stdin/stdout
+//!   until EOF, reserving stdout for newline-delimited JSON-RPC responses.
+//! - Production `tools/call` dispatch: `operation_identity` returns its real structured
+//!   identity result (digest, compatibility, optional catalog). Every other known catalog tool
+//!   currently returns a normal MCP tool-error result (`isError: true`, no JSON-RPC error) with
+//!   text saying the tool is not yet wired in this native Rust MCP server, so calls fail fast
+//!   instead of hanging. Unknown tool names are rejected with JSON-RPC `-32602` before dispatch.
+//! - A registry-driven `ToolRegistry` trait with an in-memory `InMemoryRegistry` and two small
+//!   placeholder example tools (`echo`, `identity`) used by the protocol tests (`example_registry`).
+//!   Those placeholders are not part of the Nanolize operation catalog.
 //! - JSON-RPC errors for malformed JSON (-32700), invalid requests (-32600), unknown methods
 //!   (-32601), and invalid params/unknown tools (-32602). Expected tool-execution failures
 //!   are returned as a `CallToolResult` with `isError: true`, as MCP hosts expect.
@@ -14,16 +26,11 @@
 //!   lines produce no response.
 //!
 //! Remaining wiring for the shipping binary:
-//! - Build the production `ToolRegistry` from the native operation catalog (the 51 tools'
-//!   schemas, descriptions, and effect annotations) and the job tools. This core deliberately
-//!   does not copy that catalog and does not compute `operation_contract_digest`.
-//! - Route each `tools/call` to the native analysis/verification/job handlers, mapping
-//!   expected `ValueError`/`OSError`/`RuntimeError`-style failures to `ToolError` messages
-//!   (and unexpected faults distinctly) as `mcp_server._invoke` does, and emit the same
-//!   `content`/`structuredContent` shapes as the Python tools.
-//! - Add the stdio entrypoint (a `serve-mcp` subcommand or equivalent) that locks stdin and
-//!   stdout, reserves stdout for protocol messages, sends diagnostics to stderr, and calls
-//!   `Server::serve`.
+//! - Route the other 50 catalog tools' `tools/call` handlers to the native analysis,
+//!   verification and job implementations, mapping expected `ValueError`/`OSError`/
+//!   `RuntimeError`-style failures to `ToolError` text and emitting the same
+//!   `content`/`structuredContent` shapes as the Python tools. Until then those calls return
+//!   the explicit `isError: true` "not yet wired" result described above.
 //! - Optional protocol surface not advertised today: pagination cursors on `tools/list`,
 //!   initialization-state gating, and prompts/resources capabilities. The reference server
 //!   advertises tools only.
@@ -32,6 +39,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::fmt;
 use std::io::{self, BufRead, BufReader, Read, Write};
+
+pub use crate::operations::{ToolAnnotations, operation_catalog, operation_catalog_digest};
 
 pub const LATEST_PROTOCOL_VERSION: &str = "2025-06-18";
 pub const SUPPORTED_PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -62,16 +71,6 @@ impl Default for ServerInfo {
             instructions: None,
         }
     }
-}
-
-/// MCP tool annotations, mirroring `operations.py`'s policy annotations.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ToolAnnotations {
-    pub read_only_hint: bool,
-    pub destructive_hint: bool,
-    pub idempotent_hint: bool,
-    pub open_world_hint: bool,
 }
 
 /// One tool advertised by `tools/list`.
@@ -350,6 +349,160 @@ pub fn example_registry() -> InMemoryRegistry {
         |arguments| Ok(ToolCallResult::structured(Value::Object(arguments.clone()))),
     );
     registry
+}
+
+/// The original Python MCP server's tool registration order for `tools/list`.
+///
+/// This differs from `operation_catalog()`'s name-sorted order and preserves the order in which
+/// `@server.tool(...)` decorated the 51 operations in `nanolize.mcp_server`.
+pub const MCP_TOOL_ORDER: [&str; 51] = [
+    "inspect_repository",
+    "capture_baseline",
+    "verify_repository",
+    "discover_capabilities",
+    "plan_capabilities",
+    "propose_contract",
+    "open_input_branch",
+    "close_input_branch",
+    "build_agent_knowledge",
+    "export_agent_knowledge",
+    "query_agent_knowledge",
+    "bind_understanding",
+    "capture_capability_baseline",
+    "design_leaf_tests",
+    "verify_capability_scope",
+    "audit_check_scope",
+    "check_installation",
+    "create_run_report",
+    "publish_report_site",
+    "report_publication_status",
+    "share_capability_preview",
+    "capability_preview_status",
+    "stop_capability_preview",
+    "start_execution_review",
+    "execution_review_status",
+    "stop_execution_review",
+    "submit_execution_review",
+    "propose_test_environment",
+    "prepare_test_environment",
+    "prepare_codegraph",
+    "build_code_index",
+    "start_run_dashboard",
+    "record_run_progress",
+    "run_dashboard_status",
+    "stop_run_dashboard",
+    "stop_nanolize_processes",
+    "operation_identity",
+    "discover_evidence",
+    "discover_performance_claims",
+    "inspect_evidence",
+    "export_verification_bundle",
+    "verify_verification_bundle",
+    "task_doctor",
+    "try_runners",
+    "execution_job_status",
+    "cancel_execution_job",
+    "resume_execution_job",
+    "cleanup_execution_job",
+    "hold_execution_job",
+    "job_state",
+    "job_operation",
+];
+
+/// Build the production registry with all 51 catalog operations.
+///
+/// Each `ToolSpec` carries the catalog's description, `inputSchema`, `outputSchema`, and
+/// annotations. Handlers currently implement `operation_identity`; every other known tool
+/// returns a structured MCP tool-error result (`isError: true`) saying it is not yet wired.
+pub fn operation_registry() -> InMemoryRegistry {
+    let catalog = operation_catalog();
+    let mut registry = InMemoryRegistry::new();
+    for name in MCP_TOOL_ORDER {
+        let entry = catalog
+            .iter()
+            .find(|entry| entry.get("name").and_then(Value::as_str) == Some(name))
+            .unwrap_or_else(|| panic!("operation catalog is missing {name}"));
+        let description = entry
+            .get("description")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let input_schema = entry
+            .get("input_schema")
+            .cloned()
+            .unwrap_or_else(|| json!({"type": "object"}));
+        let output_schema = entry.get("output_schema").cloned();
+        let annotations = entry
+            .get("annotations")
+            .and_then(Value::as_object)
+            .map(|values| ToolAnnotations {
+                read_only_hint: values
+                    .get("readOnlyHint")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                destructive_hint: values
+                    .get("destructiveHint")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                idempotent_hint: values
+                    .get("idempotentHint")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                open_world_hint: values
+                    .get("openWorldHint")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            });
+        let spec = ToolSpec {
+            name: name.to_string(),
+            title: None,
+            description,
+            input_schema,
+            output_schema,
+            annotations,
+        };
+        let tool_name = name.to_string();
+        registry.register(spec, move |arguments| call_operation(&tool_name, arguments));
+    }
+    registry
+}
+
+fn call_operation(
+    name: &str,
+    arguments: &Map<String, Value>,
+) -> Result<ToolCallResult, ToolError> {
+    match name {
+        "operation_identity" => call_operation_identity(arguments),
+        _ => Ok(ToolCallResult::error(format!(
+            "tool `{name}` is listed in the native operation catalog but is not yet wired in this native Rust MCP server; no action was performed"
+        ))),
+    }
+}
+
+fn call_operation_identity(
+    arguments: &Map<String, Value>,
+) -> Result<ToolCallResult, ToolError> {
+    let expected_digest = match arguments.get("expected_digest") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(value)) => Some(value.as_str()),
+        Some(_) => {
+            return Err(ToolError::new(
+                "ValueError: Expected operation digest must be a lowercase SHA-256",
+            ));
+        }
+    };
+    let include_catalog = match arguments.get("include_catalog") {
+        None => false,
+        Some(Value::Bool(value)) => *value,
+        Some(_) => {
+            return Err(ToolError::new(
+                "ValueError: include_catalog must be a boolean",
+            ));
+        }
+    };
+    match crate::operations::operation_identity(expected_digest, include_catalog) {
+        Ok(value) => Ok(ToolCallResult::structured(value)),
+        Err(message) => Err(ToolError::new(format!("ValueError: {message}"))),
+    }
 }
 
 fn success_response(id: Value, result: Value) -> Value {
@@ -632,8 +785,22 @@ impl<R: Read, W: Write, T: ToolRegistry> Server<R, W, T> {
     }
 }
 
-/// Convenience alias for a stdio server over the example registry: `main` can lock stdin and
-/// stdout and call `serve` once the production registry replaces the placeholders.
+/// Serve the production 51-operation MCP registry over stdin/stdout until EOF.
+///
+/// Stdout is reserved for newline-delimited JSON-RPC responses; diagnostics must go to stderr.
+/// `main` should lock nothing ahead of this call; it can invoke this directly for `serve-mcp`.
+pub fn serve_stdio() -> anyhow::Result<()> {
+    let mut server = Server::new(
+        io::stdin().lock(),
+        io::stdout().lock(),
+        operation_registry(),
+    );
+    server.serve()?;
+    Ok(())
+}
+
+/// Convenience alias for a stdio server over the example registry: kept for the protocol core
+/// tests and incremental example use. Production callers use [`serve_stdio`] instead.
 pub fn stdio_server() -> Server<io::StdinLock<'static>, io::StdoutLock<'static>, InMemoryRegistry> {
     Server::new(io::stdin().lock(), io::stdout().lock(), example_registry())
 }
@@ -989,5 +1156,178 @@ mod tests {
         assert!(server.writer().is_empty());
         assert_eq!(server.info().version, "1.0");
         let _writer = server.into_writer();
+    }
+
+    #[test]
+    fn catalog_and_digest_reexports_match_reference_contract() {
+        let catalog = operation_catalog();
+        assert_eq!(catalog.len(), 51);
+        let names: Vec<&str> = catalog
+            .iter()
+            .map(|entry| entry["name"].as_str().expect("catalog name"))
+            .collect();
+        assert_eq!(names.first().copied(), Some("audit_check_scope"));
+        assert_eq!(names.last().copied(), Some("verify_verification_bundle"));
+        assert!(names.windows(2).all(|pair| pair[0] < pair[1]));
+        assert_eq!(
+            operation_catalog_digest(),
+            "86d44433067e9d6d315844ef14e35788f0ea18c60383eb4071199ad978db88c4"
+        );
+        for name in MCP_TOOL_ORDER {
+            assert!(names.contains(&name), "catalog missing {name}");
+        }
+        assert_eq!(operation_registry().len(), 51);
+    }
+
+    #[test]
+    fn initialize_and_tools_list_expose_all_51_operations_in_registration_order() {
+        use std::collections::HashMap;
+
+        let input = [
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}}}"#,
+            r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
+        ]
+        .join("\n")
+            + "\n";
+        let responses = run_session_with(&input, operation_registry(), ServerInfo::default());
+        assert_eq!(responses.len(), 2);
+
+        let initialize = &responses[0]["result"];
+        assert_eq!(initialize["protocolVersion"], LATEST_PROTOCOL_VERSION);
+        assert_eq!(initialize["capabilities"], json!({"tools": {}}));
+        assert_eq!(initialize["serverInfo"]["name"], "nanolize");
+        assert_eq!(initialize["serverInfo"]["version"], "1.0");
+
+        let tools = responses[1]["result"]["tools"]
+            .as_array()
+            .expect("tools array");
+        assert_eq!(tools.len(), 51);
+        let listed_names: Vec<&str> = tools
+            .iter()
+            .map(|tool| tool["name"].as_str().expect("tool name"))
+            .collect();
+        assert_eq!(listed_names, MCP_TOOL_ORDER);
+        assert_eq!(listed_names.first().copied(), Some("inspect_repository"));
+        assert_eq!(listed_names.last().copied(), Some("job_operation"));
+
+        let catalog: HashMap<String, Value> = operation_catalog()
+            .into_iter()
+            .map(|entry| {
+                (
+                    entry["name"].as_str().expect("catalog name").to_string(),
+                    entry,
+                )
+            })
+            .collect();
+        assert_eq!(catalog.len(), 51);
+        for tool in tools {
+            let name = tool["name"].as_str().expect("tool name");
+            let entry = catalog.get(name).unwrap_or_else(|| panic!("missing catalog {name}"));
+            assert_eq!(tool["description"], entry["description"]);
+            assert_eq!(tool["inputSchema"], entry["input_schema"]);
+            assert_eq!(tool["outputSchema"], entry["output_schema"]);
+            assert_eq!(tool["annotations"], entry["annotations"]);
+            assert!(tool.get("title").is_none());
+            assert_eq!(tool["inputSchema"]["type"], "object");
+            assert_eq!(tool["inputSchema"]["title"], format!("{name}Arguments"));
+            assert!(tool["inputSchema"]["properties"].is_object());
+            assert_eq!(tool["outputSchema"]["type"], "object");
+            assert_eq!(tool["outputSchema"]["title"], format!("{name}DictOutput"));
+            for flag in [
+                "readOnlyHint",
+                "destructiveHint",
+                "idempotentHint",
+                "openWorldHint",
+            ] {
+                assert!(
+                    tool["annotations"][flag].is_boolean(),
+                    "{name} annotation {flag} must be boolean"
+                );
+            }
+            // Original MCP listing uses camelCase with policy separate from the tool object.
+            assert!(tool.get("input_schema").is_none());
+            assert!(tool.get("policy").is_none());
+        }
+    }
+
+    #[test]
+    fn tools_call_dispatches_operation_identity_and_reports_unwired_known_tools() {
+        let expected = operation_catalog_digest();
+        let input = [
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"operation_identity","arguments":{}}}"#.to_string(),
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"operation_identity","arguments":{"include_catalog":true}}}"#.to_string(),
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"operation_identity","arguments":{"expected_digest":"not-a-digest"}}}"#.to_string(),
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"capture_baseline","arguments":{}}}"#.to_string(),
+            r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"does_not_exist","arguments":{}}}"#.to_string(),
+            format!(
+                r#"{{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{{"name":"operation_identity","arguments":{{"expected_digest":"{expected}"}}}}}}"#
+            ),
+        ]
+        .join("\n")
+            + "\n";
+        let responses = run_session_with(&input, operation_registry(), ServerInfo::default());
+        assert_eq!(responses.len(), 6);
+
+        let identity = &responses[0]["result"];
+        assert_eq!(responses[0]["id"], 1);
+        assert_eq!(identity["isError"], false);
+        assert_eq!(identity["structuredContent"]["operation"], "identity");
+        assert_eq!(identity["structuredContent"]["schema_version"], 1);
+        assert_eq!(identity["structuredContent"]["version"], "1.0");
+        assert_eq!(identity["structuredContent"]["operation_count"], 51);
+        assert_eq!(
+            identity["structuredContent"]["operation_contract_digest"],
+            "86d44433067e9d6d315844ef14e35788f0ea18c60383eb4071199ad978db88c4"
+        );
+        assert_eq!(identity["structuredContent"]["compatibility"], "unknown");
+        assert!(identity["structuredContent"].get("catalog").is_none());
+        let text = identity["content"][0]["text"].as_str().expect("text content");
+        assert_eq!(
+            serde_json::from_str::<Value>(text).expect("identity content text is JSON"),
+            identity["structuredContent"]
+        );
+
+        let with_catalog = &responses[1]["result"];
+        assert_eq!(responses[1]["id"], 2);
+        assert_eq!(with_catalog["isError"], false);
+        let catalog = with_catalog["structuredContent"]["catalog"]
+            .as_array()
+            .expect("embedded catalog");
+        assert_eq!(catalog.len(), 51);
+        assert_eq!(catalog[0]["name"], "audit_check_scope");
+        assert_eq!(catalog[50]["name"], "verify_verification_bundle");
+
+        let invalid_digest = &responses[2]["result"];
+        assert_eq!(responses[2]["id"], 3);
+        assert!(responses[2].get("error").is_none());
+        assert_eq!(invalid_digest["isError"], true);
+        assert!(invalid_digest["content"][0]["text"]
+            .as_str()
+            .expect("error text")
+            .contains("Expected operation digest must be a lowercase SHA-256"));
+
+        let unwired = &responses[3]["result"];
+        assert_eq!(responses[3]["id"], 4);
+        assert!(responses[3].get("error").is_none());
+        assert_eq!(unwired["isError"], true);
+        let unwired_text = unwired["content"][0]["text"].as_str().expect("text");
+        assert!(unwired_text.contains("capture_baseline"), "{unwired_text}");
+        assert!(unwired_text.contains("not yet wired"), "{unwired_text}");
+        assert!(unwired.get("structuredContent").is_none());
+
+        let unknown = &responses[4];
+        assert_eq!(unknown["id"], 5);
+        assert!(unknown.get("result").is_none());
+        assert_eq!(unknown["error"]["code"], INVALID_PARAMS);
+        assert!(unknown["error"]["message"]
+            .as_str()
+            .expect("message")
+            .contains("Unknown tool: does_not_exist"));
+
+        let aligned = &responses[5]["result"];
+        assert_eq!(responses[5]["id"], 6);
+        assert_eq!(aligned["isError"], false);
+        assert_eq!(aligned["structuredContent"]["compatibility"], "aligned");
     }
 }

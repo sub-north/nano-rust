@@ -1,5 +1,6 @@
 mod analysis;
 mod check_scope;
+mod cli_verify;
 mod discovery;
 mod job_tools;
 mod node;
@@ -74,6 +75,9 @@ fn run() -> Result<()> {
         "prompts" => prompts(rest),
         "job-tools" => job_tools::catalog_json(),
         "identity" => identity(rest),
+        "baseline" => cli_verify::baseline_command(rest),
+        "verify" => cli_verify::verify_command(rest),
+        "serve" => sub_nano_rust::mcp::serve_stdio(),
         "workflow" => print_embedded("workflow.json", include_str!("../assets/workflow.json")),
         "scope-audit" => scope_audit(rest),
         _ => Err(anyhow!("unsupported command: {command}")),
@@ -248,7 +252,7 @@ fn identity(args: &[String]) -> Result<()> {
             if given == digest { "aligned" } else { "mismatch" }
         }
     };
-    let result = json!({
+    let mut result = json!({
         "schema_version": 1,
         "operation": "identity",
         "version": "1.0",
@@ -257,6 +261,26 @@ fn identity(args: &[String]) -> Result<()> {
         "compatibility": compatibility,
         "limits": ["Effect annotations do not authorize commands or isolate execution."],
     });
+    if flag(args, "--catalog") {
+        let catalog = sub_nano_rust::mcp::operation_catalog();
+        ensure!(
+            catalog.len() == 51,
+            "operation catalog must contain 51 entries, found {}",
+            catalog.len()
+        );
+        ensure!(
+            result["operation_count"].as_u64() == Some(catalog.len() as u64),
+            "operation_count must match the operation catalog length"
+        );
+        let computed = sub_nano_rust::mcp::operation_catalog_digest();
+        ensure!(
+            computed == digest,
+            "operation catalog digest mismatch: expected {digest}, computed {computed}"
+        );
+        if let Some(object) = result.as_object_mut() {
+            object.insert("catalog".to_string(), Value::Array(catalog));
+        }
+    }
     if compatibility == "mismatch" {
         print_json(&result)?;
         std::process::exit(1);
