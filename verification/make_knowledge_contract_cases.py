@@ -69,6 +69,8 @@ def main():
         ("required global survives zero matches",rich,{"query":"definitely absent concept","limit":20}),
         ("optional retrieval trimming",rich,{"capability_id":"core","query":"response budget","limit":100}),
         ("mixed scope blocking evidence",reduced,{"capability_id":"core","limit":3}),
+        ("Python control separator splits search terms", rich, {"capability_id":"core","query":"response\x1cbudget","limit":2}),
+        ("selected capability requirements survive zero matches", rich, {"capability_id":"core","query":"nonexistent key","limit":2}),
     ]
     rich_expected=[{"case":label,"arguments":options,"expected":query_knowledge(p,**options)}
                    for label,p,options in rich_queries]
@@ -76,7 +78,23 @@ def main():
     assert not rich_expected[1]["expected"]["matches"] and rich_expected[1]["expected"]["global_contracts"]
     assert rich_expected[2]["expected"]["truncated"] and rich_expected[2]["expected"]["omitted_contracts"] > 0
     assert rich_expected[3]["expected"]["scope_blocked"]
+    bad_args=[]
+    for label, opts in [
+        ("bool is not a limit", {"limit": True}),
+        ("zero limit", {"limit": 0}),
+        ("too many records", {"limit": 101}),
+        ("float limit", {"limit": 3.0}),
+        ("null explicit limit",{"limit":None}),
+        ("missing capability", {"capability_id":"not-a-capability"}),
+        ("wrong query type", {"query":["a"]}),
+        ("query above Unicode code point limit",{"query":"\U0001F512"*1001}),
+    ]:
+        try: query_knowledge(rich,**opts)
+        except ValueError as problem:
+            bad_args.append({"case":label,"arguments":opts,"upstream_error":str(problem)})
+        else: raise AssertionError(f"Pin must refuse {label}")
     body={
+        "argument_refusals":bad_args,
         "rich_packages":{"full":rich,"reduced":reduced},
         "rich_queries":rich_expected,
         "upstream_commit":"749b983b059d8ccc957b9e717709bb68a011b1b7",
@@ -87,7 +105,7 @@ def main():
     }
     args.output.parent.mkdir(parents=True,exist_ok=True)
     args.output.write_text(canonical(body)+"\n",encoding="utf-8")
-    print(f"PASS built actual upstream knowledge package, {len(queries)+len(rich_queries)} query responses and {len(invalid)} refusals")
+    print(f"PASS built actual upstream knowledge package, {len(queries)+len(rich_queries)} query responses and {len(invalid)} package plus {len(bad_args)} argument refusals")
 
 if __name__=="__main__":
     main()

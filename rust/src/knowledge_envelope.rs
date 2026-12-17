@@ -102,7 +102,7 @@ fn sorted(value: &Value) -> Value {
 // This canonical representation agrees with the exercised upstream package.
 // Unmatched representations (e.g. some floating-point exponents) fail closed;
 // do not infer full Python canonical JSON or query parity from this envelope.
-fn bytes(value: &Value) -> Result<Vec<u8>> {
+pub(crate) fn bytes(value: &Value) -> Result<Vec<u8>> {
     Ok(serde_json::to_vec(&sorted(value))?)
 }
 
@@ -149,8 +149,19 @@ fn derived_evidence(known: &BTreeSet<&str>, contracts: &[Value]) -> Value {
     Value::Object(result)
 }
 
+/// Only a completed envelope check can construct an owned package.
+pub(crate) struct ValidatedPackage(Value);
+
+impl ValidatedPackage {
+    pub(crate) fn validated_records(&self) -> &Value { &self.0 }
+}
+
 /// Validate envelope integrity and verified structural rules without exposing any record text.
 pub(crate) fn verify(input: &[u8]) -> Result<()> {
+    validated(input).map(|_| ())
+}
+
+pub(crate) fn validated(input: &[u8]) -> Result<ValidatedPackage> {
     let package = crate::strict_records::parse(input, MAX_PACKAGE)?;
     let envelope = fields(&package, FIELDS, &[], "agent knowledge package")?;
     ensure!(package["schema_version"].as_u64()==Some(1) && package["operation"]=="agent_knowledge_package"
@@ -274,7 +285,7 @@ pub(crate) fn verify(input: &[u8]) -> Result<()> {
     }
     text(&package["overview"],8000,"overview")?;
     crate::knowledge_directory::verify_policy(&package,graph)?;
-    Ok(())
+    Ok(ValidatedPackage(package))
 }
 
 
