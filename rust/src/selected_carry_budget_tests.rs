@@ -56,6 +56,47 @@ fn coverage(selector:&str,name:&str)->bool {
     selector=="."||name==selector||name.strip_prefix(selector).is_some_and(|tail|!selector.is_empty()&&tail.starts_with('/'))
 }
 
+
+// An explicitly bounded saved-plan input check. Matching this plain prefix
+// does not validate the complete plan, authenticate its provenance, or allow
+// the runtime to execute, renew, or export it.
+fn bind_saved_prefix(
+    saved:&Value, case:&Value, live:&Value, source:&Value, measured:&Value,
+    manifest_carry:&BTreeSet<String>,
+)->Result<()>{
+    ensure!(saved["schema_version"].as_u64()==Some(1)&&saved["operation"]=="capability_plan",
+        "Saved input must be the supported frozen capability plan schema");
+    ensure!(saved["mode"]=="rewrite"&&saved["scope_policy"]=="explicit"
+        &&saved["source_budget"]["policy"]=="advisory","Saved input uses an unsupported replan policy");
+    ensure!(saved["root"]==live["root"]&&saved["git_head"]==live["git_head"],
+        "Saved source root or Git identity differs from the fresh native snapshot");
+    ensure!(saved["inventory"]==*source,"Saved source inventory differs from the fresh native snapshot");
+    ensure!(saved["size_measurement"]==*measured,"Saved token measurement differs from the fresh native measurement");
+    ensure!(saved["retain_percent"]==case["rate"]&&saved["excluded"]==case["excluded"]&&saved["locked"]==json!([]),
+        "Saved plan request differs from the supported raw scope inputs");
+    ensure!(saved["complete"]==measured["complete"]&&saved["warnings"]==measured["warnings"],
+        "Saved completeness or warnings differ from the supported fresh reads");
+
+    let mut manifest=live["manifest"].clone();
+    if !manifest_carry.is_empty(){ manifest["carry"]=json!(manifest_carry); }
+    ensure!(saved["manifest"]==manifest,"Saved normalized plain manifest differs from the fresh native manifest");
+    let digest=crate::snapshot::sha(&crate::knowledge_envelope::bytes(&manifest)?);
+    ensure!(saved["manifest_sha256"].as_str()==Some(digest.as_str()),
+        "Saved manifest SHA-256 differs from the fresh native normalized manifest");
+
+    let mut caps=live["capabilities"].clone();
+    for row in caps.as_array_mut().context("Missing fresh ownership")? {
+        let tokens=row["files"].as_array().context("Missing fresh owned files")?.iter().try_fold(0u64,|total,path|{
+            let path=path.as_str().context("Invalid fresh ownership path")?;
+            total.checked_add(measured["inventory"][path]["tokens"].as_u64().unwrap_or(0))
+                .context("Frozen ownership token total overflow")
+        })?;
+        row["own_tokens"]=json!(tokens);
+    }
+    ensure!(saved["capabilities"]==caps,"Saved capability ownership differs from the fresh native receipt");
+    Ok(())
+}
+
 pub(crate) fn projection(case:&Value,rules:&Value)->Result<Value>{
     let root=Path::new(case["root"].as_str().context("Invalid controlled folder")?);
     let raw=&case["raw"];
@@ -87,6 +128,9 @@ pub(crate) fn projection(case:&Value,rules:&Value)->Result<Value>{
         ensure!(Value::Array(projection)==*expected,"Live Rust ownership differs from pinned output");
     }
 
+    if let Some(saved)=case.get("saved_plan"){
+        bind_saved_prefix(saved,case,&live,&source,&measured,&carry)?;
+    }
     let mut selected=crate::frozen_inventory_tests::selection(&live,case.get("excluded"))?;
     let projected=selected.as_object_mut().context("Invalid selected projection")?;
     projected.shift_remove("protected_files");
@@ -106,20 +150,37 @@ pub(crate) fn projection(case:&Value,rules:&Value)->Result<Value>{
         owned.extend(files);
         selectors.insert(id,list(&row["paths"])?);
     }
-    let modern=case["carry_follows_selection"].as_bool().unwrap_or(true);
     let mut left_out=BTreeSet::new();
-    if modern{
-        for name in carry.iter(){
-            if removed_owned.contains(name)&&!retained.contains(name){
+    for name in carry.iter(){
+        if removed_owned.contains(name)&&!retained.contains(name){
+            left_out.insert(name.clone());
+        } else if !owned.contains(name) {
+            let holders=selectors.iter().filter(|(_,paths)|paths.iter().any(|selector|coverage(selector,name)))
+                .map(|(id,_)|*id).collect::<Vec<_>>();
+            if !holders.is_empty()&&holders.iter().all(|holder|removed.contains(*holder)){
                 left_out.insert(name.clone());
-            } else if !owned.contains(name) {
-                let holders=selectors.iter().filter(|(_,paths)|paths.iter().any(|selector|coverage(selector,name)))
-                    .map(|(id,_)|*id).collect::<Vec<_>>();
-                if !holders.is_empty()&&holders.iter().all(|holder|removed.contains(*holder)){
-                    left_out.insert(name.clone());
-                }
             }
         }
+    }
+    if let Some(saved)=case.get("saved_plan"){
+        let before=saved["selection"].as_object().context("Missing saved selection")?;
+        for key in ["kept","removed","retained_files","source_files","source_lines"] {
+            ensure!(before.get(key)==projected.get(key),"Saved selection's {key} differs from fresh native scope");
+        }
+        if let Some(recorded)=before.get("carry_left_out"){
+            ensure!(!left_out.is_empty()&&*recorded==json!(left_out),
+                "Saved explicit carried-file exclusions differ from fresh native scope");
+        }
+        // With no mark and no possible exclusions the original considers a
+        // plan modern. With no mark and possible exclusions, it is the
+        // saved legacy form and must retain all carried files.
+        let inferred_modern=before.contains_key("carry_left_out")||left_out.is_empty();
+        if !inferred_modern{left_out.clear();}
+        let earliest=["file_imports","scopes","checks"].into_iter().find(|key|live[*key]!=saved[*key]);
+        println!("TRACE {}: saved carry policy {}; first unchecked import/cut/check-scope difference in this invocation: {}",
+            case["case"],if inferred_modern {"modern"}else{"legacy"},earliest.unwrap_or("none observed"));
+    } else if case["carry_follows_selection"].as_bool()==Some(false) {
+        left_out.clear();
     }
     let carried=carry.difference(&left_out).cloned().collect::<BTreeSet<_>>();
     let omitted=measured["excluded_files"].as_object().context("Missing exclusion receipt")?;
