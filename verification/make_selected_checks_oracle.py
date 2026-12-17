@@ -1,5 +1,6 @@
 """Capture the upstream selected carry and budgets using real raw public manifests."""
 import argparse
+import hashlib
 from copy import deepcopy
 import json
 from pathlib import Path
@@ -18,12 +19,13 @@ def main():
     p.add_argument("--with-saved-replay", action="store_true")
     p.add_argument("--with-replay-boundary",action="store_true")
     p.add_argument("--with-native-knowledge-compile",action="store_true")
+    p.add_argument("--with-end-to-end-knowledge",action="store_true")
     args=p.parse_args()
     repo=args.repo.resolve()
     sys.path.insert(0,str(repo/"upstream/src"))
     from nanolize.capabilities import carried_paths, held_findings, plan_capabilities, replan
     from nanolize.scopes import _scopes, circles, partition
-    from nanolize.knowledge import _validated_plan, build_knowledge, compile_knowledge
+    from nanolize.knowledge import _validated_plan, build_knowledge, compile_knowledge, write_knowledge_package, read_knowledge_package, query_knowledge
     from nanolize.code_size import TOKENIZER, BINARY_ASSETS, DOCUMENT_NAMES, DOCUMENT_SUFFIXES, FREE_CATEGORIES
     from nanolize.ecosystems import ECOSYSTEMS
     from nanolize.records import canonical, digest
@@ -435,6 +437,36 @@ def main():
                 assert all(item["id"]!="observed-requirements" for item in compiled["evidence"])
             row.update(case=label,enrichment=extra,compiled_plan=scope_plan,expected_compiled=compiled,
                        compiled_canonical=canonical(compiled),compiled_sha=digest(compiled),compiled_plan_float_bits=all_float_bits(scope_plan))
+            if args.with_end_to_end_knowledge:
+                folder=private/"pinned compiled knowledge output"/("case-"+str(len(compile_cases)))
+                folder.parent.mkdir(exist_ok=True)
+                write_knowledge_package(compiled,folder)
+                members={file.name:file.read_bytes() for file in folder.iterdir()}
+                assert set(members)=={"index.json","overview.md","capabilities.json","contracts.jsonl","relations.jsonl","evidence.jsonl"}
+                readback=read_knowledge_package(folder)
+                assert readback==compiled
+                try: write_knowledge_package(compiled,folder)
+                except FileExistsError: pass
+                else: raise AssertionError("Pinned no-overwrite directory protection failed")
+                assert members=={file.name:file.read_bytes() for file in folder.iterdir()}
+                cap=readback["scope"]["kept"][0]
+                args_for_queries=[
+                    {},
+                    {"capability_id":cap,"limit":6},
+                    {"query":"Report","limit":1},
+                    {"query":"DIAGNOSTICS","limit":24},
+                    {"query":"\u202fSTRUCTURE\u2003knowledge","limit":4},
+                ]
+                matches=[{"input":q,"result":query_knowledge(readback,**q)} for q in args_for_queries]
+                negatives=[]
+                for q in [{"capability_id":"not-a-selected-capability"},{"limit":0},{"query":"q"*1001}]:
+                    try: query_knowledge(readback,**q)
+                    except ValueError as err: negatives.append({"input":q,"error":str(err)})
+                    else: raise AssertionError("Pinned query accepted a malformed request")
+                row.update(end_to_end_files={name:content.decode("utf-8") for name,content in members.items()},
+                           end_to_end_hashes={name:hashlib.sha256(content).hexdigest() for name,content in members.items()},
+                           end_to_end_queries=matches,end_to_end_query_refusals=negatives)
+                print(f"PASS original package wrote and read 6 files; original protected repeat and returned 5 queries plus 3 refusals: {label}")
             compile_cases.append(row)
             print(f"PASS original compiled package {label}; contracts={len(compiled['contracts'])}; "
                   f"blockers={len(compiled['blocking_issues'])}; sha256={compiled['package_sha256']}")

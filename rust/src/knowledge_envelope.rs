@@ -311,3 +311,7 @@ mod build_knowledge_tests;
 #[cfg(test)]
 #[path = "compile_knowledge_tests.rs"]
 mod compile_knowledge_tests;
+
+#[cfg(all(test,windows))]
+#[path = "end_to_end_knowledge_tests.rs"]
+mod end_to_end_knowledge_tests;

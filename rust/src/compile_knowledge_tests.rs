@@ -222,7 +222,7 @@ fn compile_plain(plan:&Value,author_budget:&Value)->Result<Value>{
     Ok(verified.validated_records().clone())
 }
 
-fn compile(row:&Value,rules:&Value)->Result<(Value,Value)>{
+pub(super) fn compile(row:&Value,rules:&Value)->Result<(Value,Value)>{
     let original=crate::selected_carry_budget_tests::projection(row,rules)?;
     let mut plan=original["replayed_plan"].clone();
     let enrichment=row.get("enrichment").filter(|extra|!extra.is_null());
