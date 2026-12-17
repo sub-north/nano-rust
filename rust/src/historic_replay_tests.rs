@@ -62,7 +62,7 @@ fn historic_replay_all_fields_and_scope_omission_match_actual_original()->Result
 fn historic_replay_refuses_changed_manifest_graph_findings_and_unknown_output()->Result<()>{
     let Some(data)=oracle()? else{return Ok(());};
     let changes=data["replay_refusals"].as_array().context("Missing actual original tamper outcomes")?;
-    ensure!(changes.len()==5,"Expected five distinct original replay refusals");
+    ensure!(changes.len()==6,"Expected six distinct original replay refusals");
     let mut errors=Vec::new();
     for change in changes{
         let index=change["base_case"].as_u64().context("Missing native public fixture index")? as usize;
@@ -125,19 +125,45 @@ pub(crate) fn rebuild(
 }
 
 
-// A boundary witness, deliberately not advertised as a parity case.
+// Repeat the exact previously failing measured fixture as a parity test.
 #[test]
-fn historic_replay_observe_unimplemented_nonempty_frozen_finding_boundary()->Result<()>{
+fn historic_replay_measured_findings_bind_whole_plan_and_held_selection()->Result<()>{
     let Some(data)=oracle()? else{return Ok(());};
-    let rows=data["replay_boundary"].as_array().context("Missing boundary result list")?;
-    if rows.is_empty(){return Ok(());}
+    let rows=data["replay_boundary"].as_array().context("Missing finding receipt list")?;
     ensure!(rows.len()==2,"Expected optional selected-out and retained controls");
+    let mut errors=Vec::new();
     for row in rows{
-        let saved=&row["saved_plan"];
-        let found=saved["findings"].as_array().context("Original failed to retain the blocking finding")?;
-        ensure!(found.len()==1&&found[0]["code"]=="unparsable","Expected original pinned parse blocker");
-        let err=replay(row,&data["rules"]).err().context("Unexpected native acceptance; this recorded gap is no longer accurate")?;
-        println!("OBSERVED first remaining historical replay divergence: {}; original produced a valid saved plan (complete={}); native stops: {}",row["case"],saved["complete"],err);
+        let result=crate::selected_carry_budget_tests::projection(row,&data["rules"]).and_then(|out|{
+            matches_all_fields(&out["replayed_plan"],row)?;
+            ensure!(out["legacy_partition"]==row["expected_legacy_partition"],"Frozen finding changed the original historical scope cut");
+            ensure!(out["replay_held_findings"]==row["expected_held"],"Fresh held findings differ from the pinned selected result");
+            Ok(out)
+        });
+        match result {
+            Ok(out)=>println!("PASS fresh parse-blocker, frozen identity, and original selection: {}; complete={}; held={}",row["case"],
+                           out["replayed_plan"]["complete"],out["replay_held_findings"].as_array().map_or(0,Vec::len)),
+            Err(err)=>errors.push(format!("{}: {err:#}",row["case"])),
+        }
+    }
+    ensure!(errors.is_empty(),"{}",errors.join("\n"));
+    Ok(())
+}
+
+#[test]
+fn historic_replay_rejects_finding_fingerprint_tampering_and_omission_at_fresh_boundary()->Result<()>{
+    let Some(data)=oracle()? else{return Ok(());};
+    let source=&data["replay_boundary"][0];
+    for (label,mutate) in [
+        ("altered fingerprint", false),
+        ("silently removed finding",true),
+    ]{
+        let mut row=source.clone();
+        if mutate {row["saved_plan"].as_object_mut().context("Missing saved object")?.shift_remove("findings");}
+        else{row["saved_plan"]["findings"][0]["sha256"]="0".repeat(64).into();}
+        let err=replay(&row,&data["rules"]).err().context("Fresh gate accepted tampered frozen finding identity")?;
+        ensure!(err.to_string()=="Saved frozen findings differ from independently read source",
+            "Wrong fresh-boundary failure for {label}: {err}");
+        println!("PASS fresh source refuses {label}");
     }
     Ok(())
 }

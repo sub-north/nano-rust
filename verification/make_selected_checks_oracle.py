@@ -336,6 +336,7 @@ def main():
             ("an unrecorded empty findings key cannot be injected",1,lambda p:p.update(findings=[])),
             ("older frozen import graph cannot name its own file",0,lambda p:p["file_imports"].update({"core.py":["core.py"]})),
             ("unknown saved replay field cannot be persisted",0,lambda p:p.update(unreviewed_replay=True)),
+            ("unsupported saved scope rule",0,lambda p:p.update(scopes={"rule":99,"max_tokens":72000})),
         ]
         for title,index,mutate in mutations:
             bad=deepcopy(historical[index]["saved_plan"])
@@ -368,8 +369,17 @@ def main():
             assert saved["findings"][0]["path"]=="stubs/blocker.py"
             replay_boundary.append(dict(case=label,root=str(blocked),raw=raw,excluded=exclude,rate=50,
                 saved_plan=saved,with_check_scope=True,with_static_cut=True,with_es_imports=True,
-                with_rule2_partition=True,with_saved_replay=True))
+                with_rule2_partition=True,with_saved_replay=True,with_measured_findings=True,
+                expected_replay=saved,expected_held=held,expected_legacy_partition=_scopes(saved),
+                replay_float_bits=all_float_bits(saved)))
             print(f"OBSERVED original accepts nonempty frozen finding: {label}; complete={saved['complete']}; held={len(held)}")
+        # An original frozen reader can accept a logically consistent record
+        # with a forged fingerprint. Our new gate must rebind it to the bytes
+        # in the controlled fresh snapshot rather than trust this claim.
+        synthetic=deepcopy(replay_boundary[0]["saved_plan"])
+        synthetic["findings"][0]["sha256"]="0"*64
+        assert _validated_plan(synthetic)["findings"][0]["sha256"]=="0"*64
+        print("OBSERVED original frozen-only reader cannot identify a modified finding fingerprint without a fresh snapshot")
     refused=[]
     for label,carry,excluded,rate in [
         ("duplicate raw carry",["core.py","core.py"],[],50),
