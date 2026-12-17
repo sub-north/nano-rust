@@ -126,7 +126,7 @@ fn focus(pid_file: &FsPath) -> bool {
     else {
         return false;
     };
-    let title: Vec<u16> = "SubNV-Rust\0".encode_utf16().collect();
+    let title: Vec<u16> = "Sub Nano Rust\0".encode_utf16().collect();
     // SAFETY: title is a live nul-terminated UTF-16 string. Check window ownership
     // before using the borrowed HWND, and never take ownership of the window.
     unsafe {

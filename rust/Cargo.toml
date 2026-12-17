@@ -1,5 +1,5 @@
 [package]
-name = "subnv-rust"
+name = "sub-nano-rust"
 version = "1.0.0"
 edition = "2024"
 license = "Apache-2.0"

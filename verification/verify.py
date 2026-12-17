@@ -7,7 +7,7 @@ import win32api, win32con, win32job
 
 here = Path(__file__).resolve().parent
 app = here.parent
-exe = Path(sys.argv[1]).resolve() if len(sys.argv)>1 else app / "rust/target/release/subnv-rust.exe"
+exe = Path(sys.argv[1]).resolve() if len(sys.argv)>1 else app / "rust/target/release/sub-nano-rust.exe"
 output = Path(sys.argv[2]).resolve() if len(sys.argv)>2 else app / "rust/target/verification"
 output.mkdir(parents=True,exist_ok=True)
 engine = app / "upstream/src/nanolize"

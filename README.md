@@ -1,5 +1,5 @@
-# SubNV-Rust
-![SubNV: black, deep purple, and metallic silver](docs/subnv-banner.svg)
+# Sub Nano Rust
+![Sub Nano: black, deep purple, and metallic silver](docs/sub-nano-banner.svg)
 
 **Beyond language. Driven by evidence.**
 
@@ -7,7 +7,7 @@
 
 Ecclesiastes 1:9 (attributed to Qoheleth, the Teacher).
 
-Part of the SubNV family: [Rust](https://github.com/sub-north/SubNV-Rust) | [CPP](https://github.com/sub-north/SubNV-CPP) | [Ultra](https://github.com/sub-north/SubNV-Ultra). Each repository can be used independently.
+Part of the Sub Nano family: [Rust](https://github.com/sub-north/sub-nano-rust) | [CPP](https://github.com/sub-north/sub-nano-cpp) | [Ultra](https://github.com/sub-north/sub-nano-ultra). Each repository can be used independently.
 
 This repository contains the native Rust desktop port of NVIDIA Nanolize. Its optional Zword experimental branch is a separate workstream, not the desktop app benchmark.
 
@@ -19,7 +19,7 @@ Use Rust with the MSVC toolchain, Visual Studio C++ build tools and Windows SDK.
 
 ```powershell
 cargo build --release --locked --manifest-path rust/Cargo.toml
-& .\rust\target\release\subnv-rust.exe
+& .\rust\target\release\sub-nano-rust.exe
 ```
 
 Run from the checkout to use **Analyze Nanolize** and **Open example**. These actions read the vendored source and sample as data. For a relocated build, keep the repository folder named `Nanolize` beside the executable to retain these actions. The original HTML, scripts, fonts and styles are embedded at compile time.

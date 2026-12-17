@@ -38,7 +38,7 @@ async fn main() {
             eprintln!("{err:#}")
         } else {
             rfd::MessageDialog::new()
-                .set_title("SubNV-Rust")
+                .set_title("Sub Nano Rust")
                 .set_description(format!("{err:#}"))
                 .set_level(rfd::MessageLevel::Error)
                 .show();
