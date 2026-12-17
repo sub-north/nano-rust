@@ -123,6 +123,65 @@ fn parse_import(
     }
     Some(row)
 }
+// es_modules.read records declarations, named or bound function expressions and
+// class methods; anonymous callbacks/IIFEs and object-literal methods are not
+// recorded, so es_imports does not count their body as "inside".
+fn has_default_token(node: Node<'_>) -> bool {
+    let mut cursor = node.walk();
+    node.children(&mut cursor).any(|child| child.kind() == "default")
+}
+
+fn bound_to_name(node: Node<'_>) -> bool {
+    let Some(parent) = node.parent() else {
+        return false;
+    };
+    match parent.kind() {
+        "variable_declarator" => {
+            parent
+                .child_by_field_name("value")
+                .is_some_and(|value| value.id() == node.id())
+                && parent
+                    .child_by_field_name("name")
+                    .is_some_and(|name| matches!(name.kind(), "identifier"))
+        }
+        "field_definition" => {
+            parent
+                .child_by_field_name("value")
+                .is_some_and(|value| value.id() == node.id())
+                && parent.child_by_field_name("property").is_some_and(|property| {
+                    matches!(
+                        property.kind(),
+                        "property_identifier" | "identifier" | "string" | "number"
+                    )
+                })
+        }
+        _ => false,
+    }
+}
+
+fn recorded_function(node: Node<'_>) -> bool {
+    match node.kind() {
+        "function_declaration" | "generator_function_declaration" => {
+            node.child_by_field_name("name").is_some()
+                || node.parent().is_some_and(|parent| {
+                    parent.kind() == "export_statement" && has_default_token(parent)
+                })
+        }
+        "function_expression" | "generator_function" => {
+            node.child_by_field_name("name").is_some()
+                || bound_to_name(node)
+                || node.parent().is_some_and(|parent| {
+                    parent.kind() == "export_statement" && has_default_token(parent)
+                })
+        }
+        "arrow_function" => bound_to_name(node),
+        "method_definition" => node
+            .parent()
+            .is_some_and(|parent| parent.kind() == "class_body"),
+        _ => false,
+    }
+}
+
 pub fn append<'a>(
     repo: &'a Repo,
     imports: &mut Vec<Value>,
@@ -207,16 +266,19 @@ pub fn append<'a>(
                 }
                 imports.push(item);
             }
-            let within = inside
-                || matches!(
-                    node.kind(),
-                    "function_declaration"
-                        | "function_expression"
-                        | "arrow_function"
-                        | "method_definition"
-                        | "generator_function_declaration"
-                );
-            stack.extend(child_nodes(node).into_iter().rev().map(|ch| (ch, within)));
+            let body = recorded_function(node)
+                .then(|| node.child_by_field_name("body"))
+                .flatten();
+            stack.extend(
+                child_nodes(node)
+                    .into_iter()
+                    .rev()
+                    .map(|child| {
+                        let within = inside
+                            || body.is_some_and(|body| body.id() == child.id());
+                        (child, within)
+                    }),
+            );
         }
     }
     for (path, why) in issues {

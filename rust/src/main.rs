@@ -1,4 +1,5 @@
 mod analysis;
+mod check_scope;
 mod discovery;
 mod node;
 mod planner;
@@ -289,45 +290,19 @@ fn identity(args: &[String]) -> Result<()> {
 
 fn scope_audit(args: &[String]) -> Result<()> {
     let plan_path = value_arg(args, "--plan").context("--plan is required")?;
+    let path = positional(args, &["--plan"]).unwrap_or_else(|| ".".into());
     let plan: Value = serde_json::from_str(
         &fs::read_to_string(&plan_path).with_context(|| format!("Cannot read {plan_path}"))?,
     )?;
-    let checks = plan["checks"].as_object().cloned().unwrap_or_default();
-    let mut rows = vec![];
-    for group in ["retained", "retired", "needs_adaptation"] {
-        if let Some(items) = checks.get(group).and_then(Value::as_array) {
-            for check in items {
-                let test_nodes = check
-                    .get("test_nodes")
-                    .and_then(Value::as_array)
-                    .cloned()
-                    .unwrap_or_default();
-                let status = if test_nodes.is_empty() {
-                    "not_inspected"
-                } else {
-                    "inspected"
-                };
-                rows.push(json!({
-                    "name": check["name"],
-                    "test_nodes": test_nodes,
-                    "imports": [],
-                    "adapts": check.get("adapts").cloned().unwrap_or(Value::Null),
-                    "status": status,
-                }));
-            }
-        }
+    let result = check_scope::inspect_check_scope(&path, &plan).map_err(anyhow::Error::msg)?;
+    print_json(&result)?;
+    use std::io::Write;
+    let _ = std::io::stdout().flush();
+    if result["issues"]
+        .as_array()
+        .is_some_and(|items| !items.is_empty())
+    {
+        std::process::exit(1);
     }
-    let result = json!({
-        "schema_version": 1,
-        "operation": "check_scope_inspection",
-        "status": "ready",
-        "checks": rows,
-        "issues": [],
-        "limitations": [
-            "Static imports are review evidence, not proof of executed coverage; dynamic imports and transitive helpers may be missing.",
-            "Shared modules do not establish use of every capability owning that file.",
-            "No target module, pytest collector, conftest or repository command was executed."
-        ],
-    });
-    print_json(&result)
+    Ok(())
 }
