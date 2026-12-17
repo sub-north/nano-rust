@@ -51,8 +51,12 @@ def main():
     orig_env=dict(os.environ,PYTHONPATH=str(ROOT/"upstream/src"),PYTHONIOENCODING="utf-8",
                   NANOLIZE_CODEX_DEFAULTS="disabled")
     native_env={k:v for k,v in os.environ.items() if not k.upper().startswith("PYTHON")}
-    windows=os.environ["SystemRoot"]
-    native_env["PATH"]=os.pathsep.join([str(Path(windows)/"System32"),windows, r"C:\Program Files\Git\cmd"])
+    if sys.platform == "win32":
+        windows=os.environ["SystemRoot"]
+        native_env["PATH"]=os.pathsep.join([str(Path(windows)/"System32"),windows, r"C:\Program Files\Git\cmd"])
+    else:
+        # The headless app must not fall back to Python, shell or providers.
+        native_env["PATH"]="/nonexistent-sub-nano-cli-path"
     with TemporaryDirectory(prefix="subnano-cli-public-") as run:
         base=Path(run)
         examples=[("public package",oracle["package"]),("rich package",oracle["rich_packages"]["full"]),
@@ -125,23 +129,46 @@ def main():
         (symlinked_file/"contracts.jsonl").symlink_to(base/public/"contracts.jsonl")
         directory_link=base/"linked folder"
         directory_link.symlink_to(base/public,target_is_directory=True)
-        unsafe=[str(hard),str(symlinked_file),str(directory_link),str(base/public/"notdir:stream"),
-                r"\\.\NUL",r"\\127.0.0.1\synthetic-subnano-fixture\package",str(base/public/".."/public),
-                str(base/"AUX.txt"),str(base/"CoM¹")]
+        if sys.platform == "win32":
+            unsafe=[str(hard),str(symlinked_file),str(directory_link),str(base/public/"notdir:stream"),
+                    r"\\.\NUL",r"\\127.0.0.1\synthetic-subnano-fixture\package",str(base/public/".."/public),
+                    str(base/"AUX.txt"),str(base/"CoM¹")]
+        else:
+            ancestor=base/"real ancestor"
+            ancestor.mkdir()
+            shutil.copytree(base/public,ancestor/"child")
+            parent_link=base/"linked ancestor"
+            parent_link.symlink_to(ancestor,target_is_directory=True)
+            fifo=base/"fifo member"
+            shutil.copytree(base/public,fifo)
+            (fifo/"contracts.jsonl").unlink()
+            os.mkfifo(fifo/"contracts.jsonl")
+            ordinary_file=base/"regular as package"
+            ordinary_file.write_text("neither a directory nor an archive")
+            # Traversal is a lexical refusal even when it would resolve to
+            # an ordinary directory. Missing package paths fail closed as well.
+            unsafe=[str(hard),str(symlinked_file),str(directory_link),str(parent_link/"child"),
+                    str(fifo),str(ordinary_file),str(base/public/".."/public),str(base/"missing package")]
         for path in unsafe:
             resp=native(["knowledge-query",path,"--json"])
             assert resp.returncode==2 and not resp.stderr,(path,resp)
             error=json.loads(resp.stdout)
             assert error["error"]=="ValueError" and "operation" not in error,(path,error)
-        print("PASS nine local-path/handle policy refusals, without returning records")
+        print(f"PASS {len(unsafe)} local-path/handle policy refusals, without returning records")
 
         for rel,before in receipts.items():
             assert package_bytes(base/rel)==before,"Knowledge query modified a public fixture"
-        for command, flags in [("inspect",["--limit=2"]),("discover",[])]:
-            cmd=[command,str(ROOT/"upstream/examples/capability_project"),*flags,"--json"]
-            n=native(cmd); p=original(cmd)
-            assert n.returncode==p.returncode and json.loads(n.stdout)==json.loads(p.stdout),(command,n.stderr,p.stderr)
-        print("PASS Inspect/Discover regression matches pinned CLI; package file hashes unchanged")
+        if sys.platform == "win32":
+            for command, flags in [("inspect",["--limit=2"]),("discover",[])]:
+                cmd=[command,str(ROOT/"upstream/examples/capability_project"),*flags,"--json"]
+                n=native(cmd); p=original(cmd)
+                assert n.returncode==p.returncode and json.loads(n.stdout)==json.loads(p.stdout),(command,n.stderr,p.stderr)
+            print("PASS Inspect/Discover regression matches pinned CLI; package file hashes unchanged")
+        else:
+            export_target=base/"forbidden export"
+            result=native(["knowledge-export","--plan","not-read.json","--output",str(export_target)])
+            assert result.returncode==2 and not result.stdout and not export_target.exists()
+            print("PASS Linux app is read-only and has no export route; package file hashes unchanged")
 
 
 if __name__=="__main__":
