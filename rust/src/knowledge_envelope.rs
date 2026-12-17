@@ -210,29 +210,39 @@ pub(crate) fn verify(input: &[u8]) -> Result<()> {
             "Agent evidence identifiers must be opaque");
         ensure!(evidence_ids.insert(id) && matches!(evidence["kind"].as_str(),
             Some("graph"|"review"|"observation"|"documentation")), "Duplicate evidence or invalid evidence kind");
-        text(&evidence["description"],8000,"evidence description")?;
+        let description = text(&evidence["description"],8000,"evidence description")?;
+        crate::knowledge_privacy::check_evidence_description(description)?;
     }
     let contracts=array(&package["contracts"],10_000,"contracts")?;
     let mut contract_ids=BTreeSet::new();
     let mut globals=0;
     let mut global_bytes=0;
     for contract in contracts {
-        fields(contract,&["id","capabilities","kind","statement","status","evidence_ids","details"],&[],"contract")?;
+        fields(contract,&["id","capabilities","kind","statement","status","evidence_ids"],&["details"],"contract")?;
         let id=identifier(&contract["id"])?;
         ensure!(contract_ids.insert(id),"Duplicate contract identifier");
         let kind=contract["kind"].as_str().context("Invalid contract kind")?;
         let status=contract["status"].as_str().context("Invalid contract status")?;
         ensure!(KINDS.contains(&kind) && STATUS.contains(&status),"Invalid contract kind or status");
+        ensure!(kind!="unknown" || status=="unknown","Unknown contracts must have unknown status");
         let refs_for_contract=refs(&contract["capabilities"],&ids,"contract capabilities")?;
         ensure!(!text(&contract["statement"],8000,"contract statement")?.trim().is_empty(),
             "Contract statement cannot be empty");
-        for values in fields(&contract["details"],&[],DETAIL_FIELDS,"contract details")?.values() {
-            for item in array(values,32,"contract details")? { text(item,2000,"contract detail")?; }
+        if let Some(details)=contract.get("details") {
+            for values in fields(details,&[],DETAIL_FIELDS,"contract details")?.values() {
+                for item in array(values,32,"contract details")? { text(item,2000,"contract detail")?; }
+            }
         }
         let eids=refs(&contract["evidence_ids"],&evidence_ids,"contract evidence")?;
         ensure!( !matches!(status,"observed"|"extracted") || !eids.is_empty(),
             "Observed/extracted contracts need provenance evidence");
-        let size=bytes(contract)?.len();
+        let size=if contract.get("details").is_some() {
+            bytes(contract)?.len()
+        } else {
+            let mut normalized=contract.clone();
+            normalized["details"]=json!({});
+            bytes(&normalized)?.len()
+        };
         ensure!(size<=16_384,"Contract exceeds the per-record context budget");
         if refs_for_contract.is_empty() { globals+=1; global_bytes+=size; }
     }

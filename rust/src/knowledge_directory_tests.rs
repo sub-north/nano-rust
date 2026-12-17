@@ -102,3 +102,24 @@ fn rehashed_evidence_descriptions_match_actual_upstream_packages() {
     }
     assert!(mismatches.is_empty(),"{}",mismatches.join("\n"));
 }
+
+#[test]
+fn rehashed_contract_grammar_matches_actual_upstream_packages() {
+    let oracle:Value=serde_json::from_str(include_str!("../../verification/fixtures/nvidia-knowledge-contract-grammar-oracle.json")).unwrap();
+    for row in oracle["cases"].as_array().unwrap() {
+        let body=forged_policy(|p| {
+            let contract=p["contracts"].as_array_mut().unwrap().iter_mut()
+                .find(|c|c["id"]==row["contract_id"]).unwrap();
+            for (key,value) in row["change"].as_object().unwrap() {
+                if value.is_null() {
+                    contract.as_object_mut().unwrap().remove(key);
+                } else {
+                    contract[key]=value.clone();
+                }
+            }
+        });
+        let outcome=crate::knowledge_envelope::verify(&body);
+        let exact=outcome.as_ref().err().map(|error|error.to_string());
+        assert_eq!(exact.as_deref(),row["expected_error"].as_str(),"{}",row["name"]);
+    }
+}

@@ -180,6 +180,25 @@ pub(crate) fn check_text(text: &str, label: &str) -> Result<()> {
     Ok(())
 }
 
+// The pinned Python Unicode classes matter at word boundaries: a combining
+// mark after an ASCII word is not necessarily a Python word character.
+static EVIDENCE_DESCRIPTION: LazyLock<std::result::Result<Regex, fancy_regex::Error>> =
+    LazyLock::new(|| {
+        let data: Value = serde_json::from_str(include_str!(
+            "../../verification/fixtures/nvidia-knowledge-evidence-privacy-rules.json"
+        )).expect("pinned NVIDIA evidence rules");
+        RegexBuilder::new(data["evidence_description"].as_str().expect("pinned evidence description rule"))
+            .backtrack_limit(1_000_000)
+            .build()
+    });
+
+pub(crate) fn check_evidence_description(text: &str) -> Result<()> {
+    let pattern = EVIDENCE_DESCRIPTION.as_ref()
+        .map_err(|err| anyhow::anyhow!("Invalid pinned evidence description rule: {err}"))?;
+    ensure!(!pattern.is_match(text)?, "Evidence descriptions cannot contain source paths or raw symbol identifiers");
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
