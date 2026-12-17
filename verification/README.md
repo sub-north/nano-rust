@@ -38,6 +38,18 @@ supports automatic entrypoints and explicit inventoried Python paths. The latter
 The comparison harness exercises these commands using the published upstream example and
 Nanolize source in addition to inspecting the existing JSON protocol.
 
+## Native operation identity
+
+`sub-nano-rust identity --include-catalog` (or the JSON stdin action `identity`) returns
+the compatibility fingerprint for the live `native-read-only-json` surface: discover,
+identity and inspect. This does not advertise native MCP or compatibility with upstream's
+larger operation catalog. Compare identities using `--expected-digest SHA256`; omitted
+means unknown and different means mismatch.
+
+The Windows identity test checks the native digest with NVIDIA's canonical serializer,
+compares the CLI and JSON response, and confirms mismatch against the actual upstream MCP
+catalog. Neither the command nor its test executes any scanned target code.
+
 ## Limits of this test branch
 
 The port targets the desktop's read-only operations and all-features planner. It does not implement upstream agent execution, CLI orchestration, test runners or MCP services. The upstream viewer and its interactive scope controls remain unchanged.

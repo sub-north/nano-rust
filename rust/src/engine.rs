@@ -88,6 +88,7 @@ fn draft(root: &Path, inventory: &Value) -> Result<Value> {
 
 pub fn operate(app: &Path, action: &str, mut data: Value) -> Result<Value> {
     match action {
+        "identity" => return crate::operation_identity::report(&data),
         "browse" => {
             return Ok(
                 json!({"path":rfd::FileDialog::new().set_title("Open repository").pick_folder()}),
