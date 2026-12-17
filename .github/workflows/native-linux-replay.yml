@@ -1,0 +1,92 @@
+name: Linux read-only replay evidence
+on:
+  push:
+    branches: ['parity/native-linux-replay']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  stock-linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - name: Check unchanged repository Rust crate on stock Ubuntu
+        shell: bash
+        run: |
+          mkdir -p test-evidence
+          python -m pip install Pillow==11.3.0
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libwayland-dev
+          set +e
+          cargo check --locked --no-default-features --manifest-path rust/Cargo.toml 2>&1 | tee test-evidence/stock-linux.log
+          status=${PIPESTATUS[0]}
+          set -e
+          python verification/proof_linux.py --name 'Unmodified app crate: stock Linux compilation' --log test-evidence/stock-linux.log --exit "$status" --output test-evidence/stock-linux.png
+          exit "$status"
+      - name: Upload unmodified build log and PNG
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: stock-linux-build-evidence
+          path: test-evidence/
+          if-no-files-found: warn
+
+  readonly-replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 24
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - name: Prepare Ubuntu build and pinned original dependencies
+        shell: bash
+        run: |
+          mkdir -p test-evidence
+          python -m pip install Pillow==11.3.0 mcp==2.3.0 tiktoken==0.12.0
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libwayland-dev
+      - name: Capture pinned original source, compile, bytes, and query on Ubuntu
+        shell: bash
+        run: |
+          set +e
+          python -B -X utf8 verification/make_selected_checks_oracle.py --with-static-cut --with-es-imports --with-rule2-partition --with-saved-replay --with-replay-boundary --with-native-knowledge-compile --with-end-to-end-knowledge --repo . --output "$RUNNER_TEMP/native-linux-original.json" 2>&1 | tee test-evidence/linux-original.log
+          status=${PIPESTATUS[0]}
+          set -e
+          python verification/proof_linux.py --name 'Pinned original Linux source and query oracle' --log test-evidence/linux-original.log --exit "$status" --output test-evidence/linux-original.png
+          exit "$status"
+      - name: Verify staging isolation and exact platform-neutral algorithm code
+        shell: bash
+        run: |
+          set +e
+          python -B -X utf8 verification/prepare_linux_replay.py --repo . --scratch "$RUNNER_TEMP/native-linux-replay-audit" 2>&1 | tee test-evidence/linux-isolation.log
+          status=${PIPESTATUS[0]}
+          set -e
+          python verification/proof_linux.py --name 'Source integrity and isolated read adapter audit' --log test-evidence/linux-isolation.log --exit "$status" --output test-evidence/linux-isolation.png
+          exit "$status"
+      - name: Compile Linux read-only test target and compare fresh pipeline to original
+        shell: bash
+        env:
+          SUB_NANO_LINUX_REPLAY_ORACLE: ${{ runner.temp }}/native-linux-original.json
+        run: |
+          set +e
+          cargo test --locked --release --manifest-path "$RUNNER_TEMP/native-linux-replay-audit/rust/Cargo.toml" --test linux_readonly_replay linux_replay_ -- --nocapture 2>&1 | tee test-evidence/linux-replay.log
+          status=${PIPESTATUS[0]}
+          set -e
+          python verification/proof_linux.py --name 'Ubuntu native memory-only differential and link refusals' --log test-evidence/linux-replay.log --exit "$status" --output test-evidence/linux-replay.png
+          exit "$status"
+      - name: Upload original and native replay logs with PNGs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: linux-readonly-replay-evidence
+          path: test-evidence/
+          if-no-files-found: warn
