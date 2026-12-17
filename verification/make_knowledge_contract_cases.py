@@ -13,7 +13,7 @@ def main():
     repo=args.repo.resolve(strict=True)
     sys.path.insert(0, str(repo/"upstream/src"))
     from nanolize.capabilities import plan_capabilities
-    from nanolize.knowledge import compile_knowledge, query_knowledge
+    from nanolize.knowledge import build_knowledge, compile_knowledge, query_knowledge
     from nanolize.records import canonical, digest
 
     project=repo/"upstream/examples/capability_project"
@@ -45,7 +45,40 @@ def main():
         mutate("removed capability still in kept scope",lambda p:p["scope"].__setitem__("kept",[])),
         mutate("derived requirement evidence altered",lambda p:p.__setitem__("requirement_evidence",{})),
     ]
+    rich_manifest = deepcopy(manifest)
+    base_contract = {"kind":"interface","status":"reviewed","evidence_ids":[]}
+    rich_contracts = [
+        {**base_contract, "id":"global-rule","capabilities":[],
+         "statement":"Keep the global compatibility rule even when a search has no matches."},
+        {**base_contract, "id":"unicode-rule","capabilities":["core"],
+         "statement":"Straße normalization follows the public behavior contract.",
+         "details":{"inputs":["Accept normalized Unicode input."],"errors":["Preserve the same invalid input refusal."]}},
+        {**base_contract, "id":"mixed-scope-rule","capabilities":["core","report"],
+         "statement":"Preserve the linked records of both public workflows."},
+    ]
+    long_statement = ("Optional retrieval records must remain subject to the response budget and cannot erase mandatory requirements. " * 36).strip()
+    rich_contracts += [
+        {**base_contract,"id":f"budget-case-{i:03d}","capabilities":["core"],
+         "statement":long_statement} for i in range(90)
+    ]
+    rich_manifest["knowledge"] = build_knowledge(rich_manifest, {"schema_version":1,"contracts":rich_contracts})
+    rich=compile_knowledge(plan_capabilities(project,rich_manifest,excluded=[]))
+    reduced=compile_knowledge(plan_capabilities(project,rich_manifest,excluded=["report"]))
+    rich_queries=[
+        ("explicit unicode casefold", rich, {"capability_id":"core","query":"STRASSE","limit":5}),
+        ("required global survives zero matches",rich,{"query":"definitely absent concept","limit":20}),
+        ("optional retrieval trimming",rich,{"capability_id":"core","query":"response budget","limit":100}),
+        ("mixed scope blocking evidence",reduced,{"capability_id":"core","limit":3}),
+    ]
+    rich_expected=[{"case":label,"arguments":options,"expected":query_knowledge(p,**options)}
+                   for label,p,options in rich_queries]
+    assert len(rich_expected[0]["expected"]["matches"]) == 1
+    assert not rich_expected[1]["expected"]["matches"] and rich_expected[1]["expected"]["global_contracts"]
+    assert rich_expected[2]["expected"]["truncated"] and rich_expected[2]["expected"]["omitted_contracts"] > 0
+    assert rich_expected[3]["expected"]["scope_blocked"]
     body={
+        "rich_packages":{"full":rich,"reduced":reduced},
+        "rich_queries":rich_expected,
         "upstream_commit":"749b983b059d8ccc957b9e717709bb68a011b1b7",
         "project":"upstream/examples/capability_project",
         "package":package,
@@ -54,7 +87,7 @@ def main():
     }
     args.output.parent.mkdir(parents=True,exist_ok=True)
     args.output.write_text(canonical(body)+"\n",encoding="utf-8")
-    print(f"PASS built actual upstream knowledge package, {len(queries)} query responses and {len(invalid)} refusals")
+    print(f"PASS built actual upstream knowledge package, {len(queries)+len(rich_queries)} query responses and {len(invalid)} refusals")
 
 if __name__=="__main__":
     main()
