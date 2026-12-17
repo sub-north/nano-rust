@@ -4,7 +4,7 @@ use crate::{
 };
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
+pub use crate::core_assets::sha;
 use std::{
     collections::BTreeSet,
     fs,
@@ -13,9 +13,6 @@ use std::{
     path::{Component, Path},
     process::Command,
 };
-pub fn sha(data: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(data))
-}
 pub struct Entry {
     pub path: String,
     pub sha: String,

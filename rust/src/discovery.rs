@@ -2,11 +2,8 @@ use crate::snapshot::Repo;
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
-    sync::LazyLock,
 };
-pub static WORDS: LazyLock<Value> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("messages.json")).expect("static text resources")
-});
+pub(crate) use crate::core_assets::WORDS;
 fn parent(s: &str) -> &str {
     s.rsplit_once('/').map_or("", |(p, _)| p)
 }

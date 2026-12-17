@@ -9,8 +9,8 @@ use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::LazyLock};
 
-const MAX_BYTES: usize = 16 * 1024 * 1024;
-const FILES: [&str; 5] = [
+pub(crate) const MAX_BYTES: usize = 16 * 1024 * 1024;
+pub(crate) const FILES: [&str; 5] = [
     "overview.md", "capabilities.json", "contracts.jsonl", "relations.jsonl", "evidence.jsonl",
 ];
 const RECORDS: [&str; 4] = ["capabilities", "contracts", "relations", "evidence"];
@@ -89,7 +89,7 @@ pub(crate) fn validated_files(files: &BTreeMap<String,Vec<u8>>) -> Result<crate:
         "Invalid knowledge index");
     for name in FILES {
         let bytes=&files[name];
-        ensure!(metadata[name]==json!({"bytes":bytes.len(),"sha256":crate::snapshot::sha(bytes)}),
+        ensure!(metadata[name]==json!({"bytes":bytes.len(),"sha256":crate::core_assets::sha(bytes)}),
             "Knowledge file digest mismatch");
     }
     let mut package=index["package"].as_object().cloned().context("Knowledge index package must be an object")?;
@@ -142,7 +142,7 @@ pub(crate) fn artifact_bytes(checked:&crate::knowledge_envelope::ValidatedPackag
         payloads.insert(format!("{field}.jsonl"),body);
     }
     let digests=payloads.iter().map(|(name,data)|
-        (name.clone(),json!({"sha256":crate::snapshot::sha(data),"bytes":data.len()})))
+        (name.clone(),json!({"sha256":crate::core_assets::sha(data),"bytes":data.len()})))
         .collect::<serde_json::Map<_,_>>();
     let meta=package.as_object().context("Missing validated package")?.iter()
         .filter(|(key,_)|!RECORDS.contains(&key.as_str()))

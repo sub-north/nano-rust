@@ -6,18 +6,13 @@ license = "Apache-2.0"
 publish = false
 
 [features]
-native-knowledge-cli = []
+native-knowledge-cli = ["dep:libc"]
 oracle-export-probe = []
 
 [dependencies]
 anyhow = "1"
-axum = "0.8"
-rand = "0.9"
-rfd = "0.17"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
-tokio = {version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync"]}
-windows-sys = {version="0.61",features=["Win32_Foundation","Win32_UI_WindowsAndMessaging","Win32_System_Threading","Win32_Security","Win32_Storage_FileSystem"]}
 
 rustpython-parser = {version="0.4",features=["location"]}
 rustpython-ast = {version="0.4",features=["location"]}
@@ -35,6 +30,16 @@ toml = "1"
 
 # The test oracle compares exact saved IEEE-754 values from the pinned Python.
 # Do not enable float-roundtrip on the production dependency above.
+[target.'cfg(windows)'.dependencies]
+axum = "0.8"
+rand = "0.9"
+rfd = "0.17"
+tokio = {version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync"]}
+windows-sys = {version="0.61",features=["Win32_Foundation","Win32_UI_WindowsAndMessaging","Win32_System_Threading","Win32_Security","Win32_Storage_FileSystem"]}
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = { version = "=0.2.191", optional = true }
+
 [dev-dependencies]
 serde_json = { version = "1", features = ["float_roundtrip"] }
 

@@ -111,7 +111,7 @@ fn verify_budget(value: &Value) -> Result<()> {
         &["policy"], "rewrite token budget")?;
     ensure!(value["metric"]=="tokens" && value["estimate_only"]==true &&
         value.get("policy").is_none_or(|policy| policy=="advisory"), "Invalid rewrite size budget");
-    ensure!(value["tokenizer"]==crate::discovery::WORDS["tokenizer"], "Rewrite token budget uses a different tokenizer");
+    ensure!(value["tokenizer"]==crate::core_assets::WORDS["tokenizer"], "Rewrite token budget uses a different tokenizer");
     let baseline = value["baseline_tokens"].as_u64().context("Invalid rewrite token budget count")?;
     let target = value["target_tokens"].as_u64().context("Invalid rewrite token budget count")?;
     let percentage = value["target_percent"].as_f64().context("Invalid rewrite token budget target")?;
@@ -171,7 +171,7 @@ pub(crate) fn validated(input: &[u8]) -> Result<ValidatedPackage> {
     let canonical = bytes(&Value::Object(body))?;
     ensure!(canonical.len() <= MAX_PACKAGE, "Knowledge exceeds the size limit");
     ensure!(
-        package["package_sha256"].as_str()==Some(crate::snapshot::sha(&canonical).as_str()),
+        package["package_sha256"].as_str()==Some(crate::core_assets::sha(&canonical).as_str()),
         "Agent knowledge package digest mismatch"
     );
 
@@ -304,11 +304,11 @@ fn native_knowledge_text_matches_upstream_disclosure_decisions() {
     assert!(mismatches.is_empty(), "Text guard accepted cases the pinned upstream refuses: {mismatches:?}");
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 #[path = "build_knowledge_tests.rs"]
 mod build_knowledge_tests;
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 #[path = "compile_knowledge_tests.rs"]
 mod compile_knowledge_tests;
 

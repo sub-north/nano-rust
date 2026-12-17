@@ -88,8 +88,6 @@ jobs:
         run: |
           mkdir -p test-evidence
           python -m pip install Pillow==11.3.0 mcp==2.3.0 tiktoken==0.12.0
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends libwayland-dev
       - name: Build actual opt-in Linux CLI from the canonical Cargo manifest
         shell: bash
         run: |
@@ -117,6 +115,26 @@ jobs:
           set -e
           python verification/proof_linux.py --name 'Actual Linux and original subprocess and held-file policy' --log test-evidence/linux-query-cli.log --exit "$status" --output test-evidence/linux-query-cli.png
           exit "$status"
+
+      - name: Verify Linux source handles keep identity and detect fixture replacement
+        shell: bash
+        run: |
+          set +e
+          cargo test --locked --release --manifest-path rust/Cargo.toml --features native-knowledge-cli --bin sub-nano-rust held_linux_ -- --nocapture 2>&1 | tee test-evidence/linux-held-files.log
+          status=${PIPESTATUS[0]}
+          set -e
+          python verification/proof_linux.py --name 'Held input and replaced-name/ancestor tests' --log test-evidence/linux-held-files.log --exit "$status" --output test-evidence/linux-held-files.png
+          exit "$status"
+      - name: Verify feature-off Linux does not build an app or reader
+        shell: bash
+        run: |
+          set +e
+          cargo check --locked --no-default-features --manifest-path rust/Cargo.toml 2>&1 | tee test-evidence/linux-feature-off.log
+          status=${PIPESTATUS[0]}
+          set -e
+          python verification/proof_linux.py --name 'Feature-off Linux: expected explicit refusal' --log test-evidence/linux-feature-off.log --exit "$status" --output test-evidence/linux-feature-off.png
+          test "$status" -ne 0
+          grep -q 'Linux headless knowledge-query is opt-in' test-evidence/linux-feature-off.log
       - name: Upload Linux raw proof output and PNGs
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

@@ -764,6 +764,7 @@ dependencies = [
  "encoding_rs",
  "fancy-regex",
  "ignore",
+ "libc",
  "rand 0.9.5",
  "regex",
  "rfd",
