@@ -107,7 +107,7 @@ fn strings(values:&Value)->Result<BTreeSet<&str>>{
     Ok(set)
 }
 
-fn selection(plan:&Value,explicit:Option<&Value>)->Result<Value>{
+pub(crate) fn selection(plan:&Value,explicit:Option<&Value>)->Result<Value>{
     // This projection intentionally consumes already frozen ownership arrays.
     // It is not the upstream's re-normalization or full frozen-plan validator.
     let manifest=plan["manifest"]["capabilities"].as_array().context("Missing frozen capability graph")?;
