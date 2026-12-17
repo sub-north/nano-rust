@@ -1,5 +1,5 @@
 #![recursion_limit = "512"]
-#![windows_subsystem = "windows"]
+#![cfg_attr(not(feature = "native-knowledge-cli"), windows_subsystem = "windows")]
 mod snapshot;
 #[cfg(all(test, windows))]
 mod knowledge_handles;
@@ -45,6 +45,11 @@ fn request() -> Result<()> {
 async fn main() {
     let mut args = std::env::args().skip(1);
     let first = args.next();
+    #[cfg(feature = "native-knowledge-cli")]
+    if first.as_deref() == Some("knowledge-query") {
+        eprintln!("Native knowledge-query console adapter is not implemented");
+        std::process::exit(2);
+    }
     if let Some(command @ ("inspect" | "discover")) = first.as_deref() {
         std::process::exit(read_only_cli::run(command, args.collect()));
     }

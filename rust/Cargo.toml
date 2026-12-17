@@ -5,6 +5,9 @@ edition = "2024"
 license = "Apache-2.0"
 publish = false
 
+[features]
+native-knowledge-cli = []
+
 [dependencies]
 anyhow = "1"
 axum = "0.8"

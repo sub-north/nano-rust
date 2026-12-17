@@ -1,0 +1,46 @@
+name: Native opt-in knowledge-query CLI
+on:
+  push:
+    branches: ['parity/native-knowledge-cli']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - name: Build the opt-in native console binary
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          New-Item -ItemType Directory -Force test-evidence | Out-Null
+          cargo build --locked --release --manifest-path rust/Cargo.toml --features native-knowledge-cli 2>&1 | Tee-Object test-evidence/console-build.log
+          $code = $LASTEXITCODE
+          ./verification/proof.ps1 -Name 'Opt-in Rust console binary' -Log test-evidence/console-build.log -ExitCode $code -Output test-evidence/console-build.png
+          exit $code
+      - name: Compare actual backed package reads and CLI results
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $env:PYTHONIOENCODING = 'utf-8'
+          python -m pip install 'mcp>=2.3,<3' 'tiktoken==0.12.0'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python verification/make_knowledge_contract_cases.py --repo . --output target/knowledge-cli-oracle.json 2>&1 | Tee-Object test-evidence/knowledge-cli.log
+          $code = $LASTEXITCODE
+          if ($code -eq 0) {
+            python -B -X utf8 verification/check_knowledge_cli.py --oracle target/knowledge-cli-oracle.json --exe rust/target/release/sub-nano-rust.exe 2>&1 | Tee-Object -Append test-evidence/knowledge-cli.log
+            $code = $LASTEXITCODE
+          }
+          ./verification/proof.ps1 -Name 'Actual Windows knowledge-query console parity' -Log test-evidence/knowledge-cli.log -ExitCode $code -Output test-evidence/knowledge-cli.png
+          exit $code
+      - name: Retain raw build and command logs and PNGs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-knowledge-cli-evidence
+          path: test-evidence/
