@@ -9,12 +9,12 @@ Sub Nano Rust is a native Rust CLI rewrite of [NVlabs Nanolize](https://github.c
 
 ## Status: native Rust scope verified
 
-`nanolize scope-verify` on branch `candidate/rust` at commit `2795b04fc50f04b165dc330ded27813da36631e5` against baseline `89e9547ffbbb4b1ab56df8299003492e` reports:
+`nanolize scope-verify` on branch `candidate/rust` at commit `5041489fd0b57557d69c08eac579f4fd053e5247` against baseline `89e9547ffbbb4b1ab56df8299003492e` reports:
 
 - status `checks_passed`, `verification_scope: full`
 - 10/10 frozen checks passed, 0 blocking issues
 - obligation ledger complete: verified 7, retired 5
-- `budget_status: met`: 1,047,475 comparison tokens vs 9,516,565 baseline tokens (target 4,758,282), `target_met: true`
+- `budget_status: met`: 1,103,457 comparison tokens vs 9,516,565 baseline tokens (target 4,758,282), `target_met: true`
 - leaf coverage status `ready` (non-strict)
 
 Frozen checks passed:
@@ -37,13 +37,19 @@ The candidate is a Python-free tree: the original Python runtime has been remove
 - `rust/src` contains native Rust modules for snapshots, Python syntax and analysis, discovery, planning, full native `scope_check` attach/public output, HTML rendering and the CLI command entry points.
 - Full-repo parity for `inspect`, `discover`, `count-tokens` and `plan` (core/all scope, check classification, full native `scope_check` attach/public output and HTML rendering).
 - Real native `scope-audit` for Python tests.
-- `job-tools` catalog definitions are now native Rust in `rust/src/job_tools.rs` (40 tools); the former embedded catalog JSON file was removed.
-- Verification and MCP stdio core modules exist in `rust/src/verification.rs` and `rust/src/mcp.rs` as a library target (`rust/src/lib.rs`) with 24 passing unit tests covering check validation, execution and stability primitives, and the JSON-RPC/MCP initialize, tools/list and tools/call core.
+- Native `job-tools` catalog (40 tools, no embedded JSON snapshot).
+- Native CLI wiring:
+  - `serve`: native MCP stdio server over the full 51-tool operation catalog, with exact catalog digest `86d44433067e9d6d315844ef14e35788f0ea18c60383eb4071199ad978db88c4`; `tools/list` returns 51 tools.
+  - `baseline` and `verify`: backed by the native verification core (check validation, execution and stability; native baseline/verify roundtrip).
+  - `identity --catalog`.
+- Test suite: 32 library tests plus 8 binary tests covering the library verification/MCP core and CLI behavior.
 - Commands also include `prompts list`, `job-tools`, `identity` and `workflow`.
 
 ### Remaining limits
 
-- The verification execution engine, live review/job runtime and MCP server are only core library modules: they are not yet wired into the CLI/live runtime and are not complete against the full 51-tool operation catalog.
+- MCP `tools/call` currently wires `operation_identity` only; the other known catalog tools return an explicit MCP error ("not yet wired") rather than live execution.
+- The native `baseline`/`verify` pair implements the explicit-check core, not the full original verification engine (runtime, provenance, sandbox and job-tool integration).
+- The live review/job runtime is not yet ported.
 - `scope-audit` covers Python test sources only; ES-module and compiled designed tests are not ported.
 - `scope_check` covers the no-structure-index path.
 - Leaf-validity knockouts remain non-assessed (non-strict).
