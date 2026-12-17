@@ -7,9 +7,17 @@ Part of the Sub Nano family: [Rust](https://github.com/sub-north/sub-nano-rust) 
 
 Sub Nano Rust is a native Rust CLI rewrite of [NVlabs Nanolize](https://github.com/NVlabs/nanolize), built the way Nanolize prescribes in [Nanolize Code with Agents](https://arxiv.org/abs/2612.10354) and the [Nanolize docs](https://nvlabs.github.io/nanolize/doc/). Nanolize is the guide: its run flow, scope selection and frozen behavior checks decide what is kept, what is dropped and what passes.
 
-## Status: first native Rust pass verified
+## Status: native Rust scope verified
 
-`nanolize scope-verify` reports `checks_passed`: all 10 frozen checks pass on the Rust binary against baseline `89e9547ffbbb4b1ab56df8299003492e`:
+`nanolize scope-verify` on branch `candidate/rust` at commit `2297367c68ca8c0f87e552e97771aea503071712` against baseline `89e9547ffbbb4b1ab56df8299003492e` reports:
+
+- status `checks_passed`, `verification_scope: full`
+- 10/10 frozen checks passed, 0 blocking issues
+- obligation ledger complete: verified 7, retained 7, retired 5, failed 0
+- `budget_status: met`: 1,020,918 comparison tokens vs 9,516,565 baseline tokens (target 4,758,282), `target_met: true`
+- leaf coverage status `ready` (non-strict)
+
+Frozen checks passed:
 
 - `repo-inspect`
 - `repo-discover`
@@ -22,19 +30,22 @@ Sub Nano Rust is a native Rust CLI rewrite of [NVlabs Nanolize](https://github.c
 - `identity`
 - `workflow`
 
-This is a first native pass, not full parity.
+The candidate is a Python-free tree: the original Python runtime has been removed; only the unchanged original tests and frozen verification inputs remain as test files (`tests/frozen/cli_contract.py` is the frozen check harness and `examples/capability_project` is a test fixture).
 
 ### Implemented in native Rust
 
-- `rust/src` contains native Rust modules for snapshots, Python syntax and analysis, discovery, planning, HTML viewer rendering and the CLI command entry points.
-- Commands: `inspect`, `discover`, `count-tokens`, `plan` (core/all scope, check classification, scope-check summary and HTML plan rendering), `scope-audit`, `prompts list`, `job-tools`, `identity` and `workflow`.
-- `job-tools` is served from an embedded catalog snapshot at `rust/data/job_tools.json`.
+- `rust/src` contains native Rust modules for snapshots, Python syntax and analysis, discovery, planning, full native `scope_check` attach/public output, HTML rendering and the CLI command entry points.
+- Full-repo parity for `inspect`, `discover`, `count-tokens` and `plan` (core/all scope, check classification, full native `scope_check` attach/public output and HTML rendering).
+- Real native `scope-audit` for Python tests.
+- Commands also include `prompts list`, `job-tools`, `identity` and `workflow`.
 
-### Not yet ported or incomplete
+### Remaining limits
 
-- The verification execution engine, live review/job runtime, MCP server and full leaf validity are not yet ported.
-- The token budget is unmet.
-- Python files in this repository are not shipped runtime: `tests/frozen/cli_contract.py` is the frozen check harness and `examples/capability_project` is a test fixture.
+- `job-tools` CLI is still served from the embedded catalog snapshot at `rust/data/job_tools.json`.
+- The verification execution engine, live review/job runtime and MCP server are not yet ported.
+- `scope-audit` covers Python test sources only; ES-module and compiled designed tests are not ported.
+- `scope_check` targets the no-structure-index path.
+- Leaf-validity knockouts were not assessed (non-strict).
 
 ## Build and run
 
