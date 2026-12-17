@@ -114,8 +114,11 @@ async fn main() {
 
 #[cfg(all(test, feature="oracle-export-probe"))]
 fn main() {
+    #[cfg(windows)]
+    std::process::exit(knowledge_envelope::export_probe::run(std::env::args_os().skip(1).collect()));
+    #[cfg(not(windows))]
     if std::env::args_os().len() > 1 {
-        eprintln!("Test-only knowledge export command has not been implemented");
+        eprintln!("Knowledge export oracle subprocess requires a Windows test runner");
         std::process::exit(2);
     }
 }

@@ -315,3 +315,7 @@ mod compile_knowledge_tests;
 #[cfg(all(test,windows))]
 #[path = "end_to_end_knowledge_tests.rs"]
 mod end_to_end_knowledge_tests;
+
+#[cfg(all(windows, test, feature="oracle-export-probe"))]
+#[path = "export_probe.rs"]
+pub(crate) mod export_probe;

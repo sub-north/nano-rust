@@ -24,6 +24,10 @@ jobs:
           New-Item -ItemType Directory -Force test-evidence | Out-Null
           python -m pip install mcp==2.3.0 tiktoken==0.12.0 *> $null
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $sourceScratch = Join-Path $env:RUNNER_TEMP 'nano-export-probe-inputs'
+          New-Item -ItemType Directory -Force $sourceScratch | Out-Null
+          $env:TEMP = $sourceScratch
+          $env:TMP = $sourceScratch
           python -B -X utf8 verification/make_selected_checks_oracle.py --with-static-cut --with-es-imports --with-rule2-partition --with-saved-replay --with-replay-boundary --with-native-knowledge-compile --with-end-to-end-knowledge --repo . --output target/native-atomic-source-to-query-reference/oracle.json 2>&1 | Tee-Object test-evidence/native-atomic-source-to-query-oracle.log
           $code = $LASTEXITCODE
           ./verification/proof.ps1 -Name 'Pinned original atomic source-to-package checked query receipts' -Log test-evidence/native-atomic-source-to-query-oracle.log -ExitCode $code -Output test-evidence/native-atomic-source-to-query-oracle.png

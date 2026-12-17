@@ -367,3 +367,39 @@ fn hardened_export_exclusive_concurrent_commit_and_reparse_refusal()->Result<()>
     println!("PASS caught collision cleanup, reparse destination/parent refused, ancestor rename held, no traversal");
     Ok(())
 }
+
+#[cfg(feature="oracle-export-probe")]
+pub(crate) struct HeldProbeSource { _root: Parent }
+#[cfg(feature="oracle-export-probe")]
+pub(crate) fn hold_probe_source(root:&Path)->Result<HeldProbeSource>{
+    Ok(HeldProbeSource{_root:Parent::open(root)?})
+}
+#[cfg(feature="oracle-export-probe")]
+pub(crate) fn read_probe_input(root:&Path,member:&str)->Result<Vec<u8>>{
+    let parent=Parent::open(root)?;
+    ensure!(member=="oracle.json"||matches!(member,"plan-0.json"|"plan-1.json"|"plan-2.json"|"plan-3.json"),
+        "Unknown fixed subprocess input");
+    let (mut file,meta)=super::open_member(&parent.canonical.join(member))?;
+    let actual=super::name(&file)?;
+    ensure!(actual.parent()==Some(parent.canonical.as_path())&&actual.file_name().is_some_and(|part|part==member),
+        "Subprocess input escaped its held parent");
+    let size=((meta.nFileSizeHigh as u64)<<32)|u64::from(meta.nFileSizeLow);
+    ensure!(size<=32*1024*1024,"Understanding JSON input exceeds the 32 MiB limit");
+    let mut bytes=Vec::new();
+    (&mut file).take(size+1).read_to_end(&mut bytes)?;
+    let after=super::identity(&file)?;
+    ensure!(bytes.len() as u64==size&&id(&meta)==id(&after)&&after.nNumberOfLinks==1&&
+        meta.ftLastWriteTime.dwHighDateTime==after.ftLastWriteTime.dwHighDateTime&&
+        meta.ftLastWriteTime.dwLowDateTime==after.ftLastWriteTime.dwLowDateTime,
+        "Subprocess input changed before it was consumed");
+    parent.check()?;
+    Ok(bytes)
+}
+#[cfg(feature="oracle-export-probe")]
+impl ScratchPublisher{
+    pub(crate) fn open_probe_owned(path:&Path)->Result<Self>{
+        // The test subprocess binds this parent to its preallocated exact
+        // runner-owned child first; we still hold every ordinary ancestor.
+        Ok(Self(Parent::open(path)?))
+    }
+}

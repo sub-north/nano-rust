@@ -44,6 +44,7 @@ def main():
         (root/"out").mkdir()
         shutil.copyfile(oracle,root/"oracle.json")
         env["SUB_NANO_EXPORT_PROBE_AREA"]=str(root)
+        env["SUB_NANO_EXPORT_PROBE_PUBLIC_REPO"]=str(repo)
         for i,row in enumerate(cases):
             plan=root/f"plan-{i}.json"
             target=root/"out"/f"package-{i}"
