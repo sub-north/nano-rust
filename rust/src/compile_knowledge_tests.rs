@@ -236,7 +236,7 @@ pub(super) fn compile(row:&Value,rules:&Value)->Result<(Value,Value)>{
     Ok((plan,package))
 }
 
-fn exact_frozen_plan(plan:&Value,row:&Value)->Result<()>{
+pub(super) fn exact_frozen_plan(plan:&Value,row:&Value)->Result<()>{
     let mut want=row["compiled_plan"].clone();
     let mut got=plan.clone();
     for (pointer,bits) in row["compiled_plan_float_bits"].as_object().context("Missing exact original plan float bits")?{

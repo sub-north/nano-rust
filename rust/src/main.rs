@@ -55,6 +55,8 @@ mod knowledge_privacy;
 mod knowledge_directory;
 #[cfg(test)]
 mod knowledge_directory_tests;
+#[cfg(test)]
+mod knowledge_artifact_tests;
 use anyhow::Result;
 use serde_json::Value;
 

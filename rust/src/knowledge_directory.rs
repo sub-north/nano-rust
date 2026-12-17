@@ -120,3 +120,39 @@ pub(crate) fn validated_files(files: &BTreeMap<String,Vec<u8>>) -> Result<crate:
 pub(crate) fn plain_package_controls_for_compile()->(Value,Value){
     (RULES["limitations"].clone(),RULES["rewrite_policy_standard"].clone())
 }
+
+/// Render an accepted package as exactly the pinned artifact format, without
+/// selecting an output location or making any filesystem change.
+#[cfg(test)]
+pub(crate) fn artifact_bytes(checked:&crate::knowledge_envelope::ValidatedPackage) -> Result<BTreeMap<String,Vec<u8>>> {
+    fn json_line(value:&Value) -> Result<Vec<u8>> {
+        let mut bytes=crate::knowledge_envelope::bytes(value)?;
+        bytes.push(b'\n');
+        Ok(bytes)
+    }
+    let package=checked.validated_records();
+    let mut payloads=BTreeMap::new();
+    payloads.insert("overview.md".into(),overview(package)?.into_bytes());
+    payloads.insert("capabilities.json".into(),json_line(&package["capabilities"])?);
+    for field in ["contracts","relations","evidence"] {
+        let mut body=Vec::new();
+        for item in package[field].as_array().context("Missing validated records")? {
+            body.extend(json_line(item)?);
+        }
+        payloads.insert(format!("{field}.jsonl"),body);
+    }
+    let digests=payloads.iter().map(|(name,data)|
+        (name.clone(),json!({"sha256":crate::snapshot::sha(data),"bytes":data.len()})))
+        .collect::<serde_json::Map<_,_>>();
+    let meta=package.as_object().context("Missing validated package")?.iter()
+        .filter(|(key,_)|!RECORDS.contains(&key.as_str()))
+        .map(|(key,value)|(key.clone(),value.clone())).collect::<serde_json::Map<_,_>>();
+    let counts=RECORDS.into_iter().map(|key|
+        Ok((key.to_owned(),json!(package[key].as_array().context("Missing validated count")?.len()))))
+        .collect::<Result<serde_json::Map<_,_>>>()?;
+    let index=json!({"schema_version":1,"operation":"agent_knowledge_index",
+        "package":meta,"files":digests,"counts":counts});
+    payloads.insert("index.json".into(),json_line(&index)?);
+    ensure!(payloads.values().map(Vec::len).sum::<usize>()<=MAX_BYTES,"Knowledge directory exceeds the size limit");
+    Ok(payloads)
+}
