@@ -1,5 +1,6 @@
 /target
 /.zword
+/.tmp
 *.log
 *.log.*
 logs/
