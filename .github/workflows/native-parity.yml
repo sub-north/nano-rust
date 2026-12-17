@@ -1,7 +1,7 @@
 name: Native Rust parity
 on:
   push:
-    branches: ['parity/native-identity']
+    branches: ['parity/native-identity', 'parity/integration-rust-mcp']
   workflow_dispatch:
 permissions:
   contents: read
@@ -11,6 +11,8 @@ jobs:
     timeout-minutes: 18
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
       - name: Build and test native Rust
         shell: pwsh
         run: |
@@ -57,6 +59,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
       - name: Run the unmodified upstream analysis suite (Linux)
         shell: bash
         run: |
