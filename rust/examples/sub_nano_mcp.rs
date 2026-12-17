@@ -116,7 +116,7 @@ fn identity(args:&serde_json::Map<String,Value>)->Value{
     let expected=match args.get("expected_digest"){
         None|Some(Value::Null)=>None,
         Some(Value::String(s)) if s.len()==64 && s.bytes().all(|b|b.is_ascii_digit() || (b'a'..=b'f').contains(&b))=>Some(s.as_str()),
-        _=>return failed("ValueError: Expected operation digest must be a lowercase SHA-256")
+        _=>return failed("Error executing tool operation_identity: ValueError: Expected operation digest must be a lowercase SHA-256")
     };
     let Some(include)=args.get("include_catalog").map_or(Some(false),Value::as_bool) else {
         return failed("Expected include_catalog to be a boolean");

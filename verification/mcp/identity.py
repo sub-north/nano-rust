@@ -37,7 +37,7 @@ with tempfile.TemporaryDirectory() as d:
     assert expected==full['operation_contract_digest']
     origin=result(up[3])['operation_contract_digest']
     assert expected!=origin
-    assert native[4]['result']==up[4]['result']
+    assert native[4]['result']==up[4]['result'],(native[4],up[4])
     queries=[(5,expected,'aligned'),(6,origin,'mismatch')]
     checks=run([binary,d],d,[init,ready,*[call(i,expected_digest=x) for i,x,_ in queries],call(7,include_catalog="true"),call(8,extra="no")])
     for reply,(_,_,status) in zip(checks[1:3],queries):
