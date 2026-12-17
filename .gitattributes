@@ -1,3 +1,4 @@
 /verification/fixtures/tokenizer/cl100k_base.tiktoken binary
-/assets/viewer/** text eol=lf
-/examples/capability_project/** text eol=lf
+# Unmodified third-party files from the pinned NVlabs reference tree.
+/assets/viewer/** text eol=lf linguist-vendored
+/examples/capability_project/** text eol=lf linguist-vendored
