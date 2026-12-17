@@ -256,6 +256,7 @@ pub(crate) fn projection(case:&Value,rules:&Value)->Result<Value>{
         result["checks"]=buckets;
         result["unverified_capabilities"]=unverified;
     }
+    if case["with_static_cut"]==true {result["scopes"]=live["scopes"].clone();}
     Ok(result)
 }
 

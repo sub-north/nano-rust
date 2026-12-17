@@ -35,6 +35,8 @@ mod selected_carry_budget_tests;
 mod replan_chain_tests;
 #[cfg(test)]
 mod selected_checks_tests;
+#[cfg(test)]
+mod static_cut_tests;
 #[cfg(any(test, all(windows, feature="native-knowledge-cli")))]
 mod knowledge_envelope;
 #[cfg(test)]

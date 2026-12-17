@@ -12,6 +12,7 @@ def main():
     p=argparse.ArgumentParser()
     p.add_argument("--repo",type=Path,required=True)
     p.add_argument("--output",type=Path,required=True)
+    p.add_argument("--with-static-cut", action="store_true")
     args=p.parse_args()
     repo=args.repo.resolve()
     sys.path.insert(0,str(repo/"upstream/src"))
@@ -80,8 +81,7 @@ def main():
         scoped("no-capabilities",[],role="original"),
     ])
 
-    cases=[]
-    for label,root,raw,excluded,rate,modern,left in [
+    inputs=[
         ("unmodified Word-count",word_orig,word,["report"],50,True,[]),
         ("unmodified Shapes",shape_orig/"project",shapes,["native"],33.25,True,[]),
         ("carried source leaves its optional owner",word_ed,carry_word,["report"],37.5,True,["report.py"]),
@@ -91,11 +91,45 @@ def main():
         ("overlap leaves non-source and source carried through another owner",shape_ed,overlap,["native"],61.25,True,[]),
         ("zero-token source and full retention",empty,minimal,[],80,True,[]),
         ("one labeled mixed/recovered/count/pinned probe",mixed_root,mixed,["report"],50,True,[]),
-    ]:
+    ]
+    if args.with_static_cut:
+        cut_root=private/"authored static include probe"
+        for rel, content in {
+            "app/main.cpp": ('#include "shared.h"\n'
+                             '#include "stdio.h"\n'
+                             '#include <isolated.h>\n'
+                             '#include <compat/feature.h>\n'
+                             '#include <collision.h>\n'
+                             '#include <stdlib.h>\n'
+                             '#include "./main.cpp"\n'
+                             '#if 0\n# include <extra.h>\n#endif\n'
+                             'const int sample = 7;\n'),
+            "app/shared.h": "/* adjacent quoted match */\n",
+            "app/stdio.h": "/* adjacent standard name wins only for a quote */\n",
+            "vendor/isolated.h": "/* unique non-standard bracket */\n",
+            "vendor/compat/feature.h": "/* unique from explicit suffix */\n",
+            "other/feature.h": "/* same basename, different suffix */\n",
+            "vendor/extra.h": "/* static even inside a disabled branch */\n",
+            "vendor/shared.h": "/* quoted sibling takes precedence */\n",
+            "other/collision.h": "/* ambiguous angle */\n",
+            "vendor/collision.h": "/* ambiguous angle */\n",
+            "vendor/stdlib.h": "/* angle form does not shadow a standard header */\n",
+        }.items():
+            file=cut_root/rel
+            file.parent.mkdir(parents=True,exist_ok=True)
+            file.write_bytes(content.encode("utf-8"))
+        cut_manifest={"schema_version":1,"name":"Static include fixture","goal":"Trace selected source without preprocessor execution",
+                      "capabilities":[{"id":"app","label":"Keep public app","paths":["app"],"required":True},
+                                      {"id":"vendors","label":"Leave out optional files","paths":["vendor","other"]}],
+                      "checks":[]}
+        inputs.append(("one labeled static C and C++ include probe",cut_root,cut_manifest,["vendors"],50,True,[]))
+    cases=[]
+    for label,root,raw,excluded,rate,modern,left in inputs:
         plan=plan_capabilities(root,raw,excluded=excluded,retain_percent=rate,_carry_follows_selection=modern)
         valid=_validated_plan(plan)
         assert valid["selection"].get("carry_left_out",[])==left,(label,valid["selection"])
         result={key:valid[key] for key in ("selection","source_budget","baseline","protected_configuration_files","complete","warnings")}
+        if args.with_static_cut: result["scopes"]=valid["scopes"]
         result.update(checks=valid["checks"],unverified_capabilities=valid["unverified_capabilities"],
                       author_budget=author_budget(valid),carried_paths=carried_paths(valid),
                       carried_paths_measured=carried_paths(valid,measured=True),
@@ -108,12 +142,17 @@ def main():
                   ("source_budget","target_lines"),
               ]}
         cases.append(dict(case=label,root=str(root),raw=raw,excluded=excluded,rate=rate,carry_follows_selection=modern,budget_double_bits=bits,
-                          saved_plan=plan,with_check_scope=True,
+                          saved_plan=plan,with_check_scope=True,with_static_cut=args.with_static_cut,
                           expected=result,expected_inventory=valid["inventory"],expected_measurement=valid["size_measurement"],
                           original_ownership=[{k:v for k,v in row.items() if k in ("id","paths","files")} for row in plan["capabilities"]]))
         print(f"PASS pinned {label}; left_out={left}; source={valid['selection']['source_tokens']}; "
               f"configuration={valid['selection']['configuration_tokens']}; target={valid['source_budget']['target_tokens']}")
-    mixed_plan=cases[-1]["saved_plan"]
+    if args.with_static_cut:
+        authored=cases[-1]["saved_plan"]
+        assert authored["scopes"]["includes"]=={"app/main.cpp":["app/shared.h","app/stdio.h","vendor/compat/feature.h","vendor/extra.h","vendor/isolated.h"]},authored["scopes"]
+        assert "vendor/isolated.h" not in authored["selection"]["retained_files"]
+        print("PASS original cut keeps static edges in full inventory after optional owner removal; ignores self, ambiguity, and standard angle shadow")
+    mixed_plan=cases[7]["saved_plan"]
     classified={k:[check["name"] for check in bucket] for k,bucket in mixed_plan["checks"].items()}
     assert classified["count"]==["count-only-core"]
     assert "mixed-ordinary" in classified["needs_adaptation"]
@@ -151,6 +190,14 @@ def main():
         except ValueError as err: tampered.append({"case":title,"base_case":index,"saved_plan":candidate,"upstream_error":str(err)})
         else: raise AssertionError("Pinned original trusted the deliberately changed saved field")
         print(f"PASS pinned original rejects saved-plan alteration: {title}")
+    if args.with_static_cut:
+        title="saved include cannot name its own source"
+        candidate=deepcopy(cases[-1]["saved_plan"])
+        candidate["scopes"]["includes"]["app/main.cpp"]=["app/main.cpp"]
+        try: _validated_plan(candidate)
+        except ValueError as err: tampered.append({"case":title,"base_case":len(cases)-1,"saved_plan":candidate,"upstream_error":str(err)})
+        else: raise AssertionError("Original accepted a self-edge in the saved cut")
+        print("PASS original rejects a self-edge in frozen includes")
     refused=[]
     for label,carry,excluded,rate in [
         ("duplicate raw carry",["core.py","core.py"],[],50),

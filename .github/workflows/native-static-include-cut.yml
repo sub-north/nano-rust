@@ -1,0 +1,45 @@
+name: Native static C and C++ include cut from source
+on:
+  push:
+    branches: ['parity/native-static-include-cut']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - name: Capture pinned original full-inventory static include cut
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $env:PYTHONIOENCODING = "utf-8"
+          New-Item -ItemType Directory -Force test-evidence | Out-Null
+          python -m pip install mcp==2.3.0 tiktoken==0.12.0 *> $null
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -B -X utf8 verification/make_selected_checks_oracle.py --with-static-cut --repo . --output target/static-include-cut-reference/oracle.json 2>&1 | Tee-Object test-evidence/static-include-cut-oracle.log
+          $code = $LASTEXITCODE
+          ./verification/proof.ps1 -Name 'Pinned original static include cut receipts' -Log test-evidence/static-include-cut-oracle.log -ExitCode $code -Output test-evidence/static-include-cut-oracle.png
+          exit $code
+      - name: Compare fresh native static include cut and exact refusal
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $env:SUB_NANO_STATIC_CUT_ORACLE = (Resolve-Path target/static-include-cut-reference/oracle.json).Path
+          cargo test --locked --release --manifest-path rust/Cargo.toml static_cut -- --nocapture 2>&1 | Tee-Object test-evidence/static-include-cut-native.log
+          $code = $LASTEXITCODE
+          ./verification/proof.ps1 -Name 'Native static included-file cut with raw saved-plan inputs' -Log test-evidence/static-include-cut-native.log -ExitCode $code -Output test-evidence/static-include-cut-native.png
+          exit $code
+      - name: Retain raw test logs and proof PNGs only
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-static-include-cut-evidence
+          path: test-evidence/
