@@ -4,12 +4,13 @@ mod node;
 mod planner;
 mod snapshot;
 mod syntax;
+mod token_count;
 mod viewer;
 
 use anyhow::{Context, Result, anyhow, ensure};
 use serde_json::{Value, json};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 fn main() {
     if let Err(err) = run() {
@@ -66,7 +67,7 @@ fn run() -> Result<()> {
         "inspect" => inspect(rest),
         "discover" => discover(rest),
         "plan" => plan(rest),
-        "count-tokens" => count_tokens(rest),
+        "count-tokens" => token_count::run(rest),
         "prompts" => prompts(rest),
         "job-tools" => print_embedded("job_tools.json", include_str!("../data/job_tools.json")),
         "identity" => identity(rest),
@@ -171,97 +172,6 @@ fn scope_check_public(plan: &Value) -> Value {
         },
         "blocking": []
     })
-}
-
-fn is_source_ext(ext: &str) -> bool {
-    matches!(
-        ext,
-        ".py" | ".pyi"
-            | ".c"
-            | ".cc"
-            | ".cpp"
-            | ".cxx"
-            | ".h"
-            | ".hh"
-            | ".hpp"
-            | ".cu"
-            | ".cuh"
-            | ".rs"
-            | ".go"
-            | ".js"
-            | ".jsx"
-            | ".mjs"
-            | ".cjs"
-            | ".ts"
-            | ".tsx"
-            | ".css"
-            | ".sh"
-    )
-}
-
-fn count_tokens(args: &[String]) -> Result<()> {
-    let path = positional(args, &[]).unwrap_or_else(|| ".".into());
-    let root = absolute(&path)?;
-    let repo = snapshot::read(&root, ".")?;
-    let enc = tiktoken_rs::cl100k_base()?;
-    let mut files = serde_json::Map::new();
-    let mut unmeasured = vec![];
-    let mut warnings = vec![];
-    let mut source: u64 = 0;
-    let mut configuration: u64 = 0;
-    for entry in &repo.rows {
-        let source_file = is_source_ext(&entry.ext);
-        let category = if source_file { "source" } else { "configuration" };
-        let Some(text) = entry.text.as_ref() else {
-            unmeasured.push(json!(entry.path));
-            continue;
-        };
-        let tokens = enc.encode_ordinary(text).len() as u64;
-        if source_file {
-            source += tokens;
-        } else {
-            configuration += tokens;
-        }
-        files.insert(
-            entry.path.clone(),
-            json!({"category":category,"tokens":tokens,"lines":entry.lines,"bytes":entry.bytes}),
-        );
-    }
-    for warning in &repo.warnings {
-        warnings.push(json!(warning));
-    }
-    let complete = unmeasured.is_empty() && warnings.is_empty();
-    let output = json!({
-        "schema_version": 1,
-        "operation": "count_tokens",
-        "path": root.to_string_lossy(),
-        "total_tokens": source + configuration,
-        "source_tokens": source,
-        "configuration_tokens": configuration,
-        "complete": complete,
-        "files": files,
-        "unmeasured": unmeasured,
-        "left_out": [],
-        "warnings": warnings,
-        "tokenizer": discovery::WORDS["tokenizer"],
-        "notes": [
-            "Counted as a job's size measurement counts what a candidate adds or changes: every file here whatever its name, each file's text on its own, with the pinned tokenizer (tiktoken 0.12.0, cl100k_base). No network is used.",
-            "The job's measurement of the integrated candidate decides: there the verifier's own files stand at their paths, and a file written at one of them is not used and does not count. Those of the verifier's files that are source or configuration count there with yours."
-        ]
-    });
-    if flag(args, "--json") {
-        print_json(&output)
-    } else {
-        println!(
-            "{} tokens in {} files of {}: source {}, configuration {}",
-            output["total_tokens"],
-            files.len(),
-            output["path"],
-            source,
-            configuration
-        );
-        Ok(())
-    }
 }
 
 fn entry_text(lines: &Value) -> String {
