@@ -53,3 +53,21 @@ package hashes, binding, scope, disclosure policy or semantic evidence, and no p
 The port targets the desktop's read-only operations and all-features planner. It does not implement upstream agent execution, CLI orchestration, test runners or MCP services. The upstream viewer and its interactive scope controls remain unchanged.
 
 The tested inputs establish agreement on those cases. RustPython and CPython can differ on syntax, diagnostics and expression formatting. Directory scanning skips links and limits the total bytes read. Custom test collection, complex workspace aliases, TypeScript compiler settings, unusual file encodings and advanced capability contracts can yield different results. The token budget uses a Rust cl100k implementation. The viewer metadata retains the upstream tokenizer and operation schema identifiers for exchange compatibility. Recheck exported decisions before using them with an execution service.
+
+## Native operation identity
+
+`sub-nano-rust identity --include-catalog` (or the JSON stdin action `identity`) returns
+the compatibility fingerprint for the live `native-read-only-json` surface: discover,
+identity and inspect. This does not advertise native MCP or compatibility with upstream's
+larger operation catalog. Compare identities using `--expected-digest SHA256`; omitted
+means unknown and different means mismatch.
+
+The Windows identity test checks the native digest with NVIDIA's canonical serializer,
+compares the CLI and JSON response, and confirms mismatch against the actual upstream MCP
+catalog. Neither the command nor its test executes any scanned target code.
+
+## Limits of this test branch
+
+The port targets the desktop's read-only operations and all-features planner. It does not implement upstream agent execution, CLI orchestration, test runners or MCP services. The upstream viewer and its interactive scope controls remain unchanged.
+
+The tested inputs establish agreement on those cases. RustPython and CPython can differ on syntax, diagnostics and expression formatting. Directory scanning skips links and limits the total bytes read. Custom test collection, complex workspace aliases, TypeScript compiler settings, unusual file encodings and advanced capability contracts can yield different results. The token budget uses a Rust cl100k implementation. The viewer metadata retains the upstream tokenizer and operation schema identifiers for exchange compatibility. Recheck exported decisions before using them with an execution service.

@@ -1,7 +1,7 @@
 name: Native opt-in knowledge-query CLI
 on:
   push:
-    branches: ['parity/native-knowledge-cli']
+    branches: ['parity/native-knowledge-cli', 'parity/native-workflow-integration']
   workflow_dispatch:
 permissions:
   contents: read
@@ -22,6 +22,14 @@ jobs:
           cargo build --locked --release --manifest-path rust/Cargo.toml --features native-knowledge-cli 2>&1 | Tee-Object test-evidence/console-build.log
           $code = $LASTEXITCODE
           ./verification/proof.ps1 -Name 'Opt-in Rust console binary' -Log test-evidence/console-build.log -ExitCode $code -Output test-evidence/console-build.png
+          exit $code
+      - name: Verify feature-build console subsystem
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          python verification/check_generated_subsystem.py rust/target/release/sub-nano-rust.exe console 2>&1 | Tee-Object test-evidence/console-subsystem.log
+          $code = $LASTEXITCODE
+          ./verification/proof.ps1 -Name 'Generated PE console subsystem' -Log test-evidence/console-subsystem.log -ExitCode $code -Output test-evidence/console-subsystem.png
           exit $code
       - name: Compare actual backed package reads and CLI results
         shell: pwsh

@@ -21,6 +21,7 @@ mod native_tests;
 mod node;
 mod planner;
 mod read_only_cli;
+mod operation_identity;
 mod strict_records;
 #[cfg(any(test, all(windows, feature="native-knowledge-cli")))]
 mod knowledge_envelope;
@@ -54,8 +55,15 @@ async fn main() {
     }
     let mut args = std::env::args().skip(1);
     let first = args.next();
-    if let Some(command @ ("inspect" | "discover")) = first.as_deref() {
-        std::process::exit(read_only_cli::run(command, args.collect()));
+    if let Some(operation) = first.as_deref().and_then(operation_identity::ReadOnlyOperation::named) {
+        if matches!(operation, operation_identity::ReadOnlyOperation::Identity) {
+            if let Err(error) = operation_identity::run_cli(args) {
+                eprintln!("sub-nano-rust identity: {error:#}");
+                std::process::exit(2);
+            }
+            return;
+        }
+        std::process::exit(read_only_cli::run(operation.action(), args.collect()));
     }
     if first.as_deref() == Some("--json") {
         if let Err(err) = request() {
