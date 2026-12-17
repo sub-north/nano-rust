@@ -2,7 +2,20 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Experimental MCP server: session bound to a single trusted local snapshot at launch.
 #![allow(dead_code)]
+#![recursion_limit="512"]
 #[path="../src/core_assets.rs"] mod core_assets;
+#[cfg(feature="native-knowledge-cli")]
+#[path="../src/knowledge_query.rs"] mod knowledge_query;
+#[cfg(feature="native-knowledge-cli")]
+#[path="../src/knowledge_envelope.rs"] mod knowledge_envelope;
+#[cfg(feature="native-knowledge-cli")]
+#[path="../src/knowledge_privacy.rs"] mod knowledge_privacy;
+#[cfg(feature="native-knowledge-cli")]
+#[path="../src/knowledge_directory.rs"] mod knowledge_directory;
+#[cfg(feature="native-knowledge-cli")]
+#[path="../src/knowledge_handles.rs"] mod knowledge_handles;
+#[cfg(feature="native-knowledge-cli")]
+#[path="../src/strict_records.rs"] mod strict_records;
 #[path="../src/analysis.rs"] mod analysis;
 #[path="../src/discovery.rs"] mod discovery;
 #[path="../src/node.rs"] mod node;
@@ -17,11 +30,18 @@ const DISCOVER:&str="discover_capabilities";
 const IDENTITY:&str="operation_identity";
 const CONTRACT_REVISION:u32=1;
 const SCOPE:&str="native-read-only-mcp";
+#[cfg(feature="native-knowledge-cli")]
+const KNOWLEDGE:&str="query_agent_knowledge";
+#[cfg(feature="native-knowledge-cli")]
+const NAMES:[&str;4]=[DISCOVER,INSPECT,IDENTITY,KNOWLEDGE];
+#[cfg(not(feature="native-knowledge-cli"))]
 const NAMES:[&str;3]=[DISCOVER,INSPECT,IDENTITY];
 const LIMIT:u64=1<<20;
 
 struct Session {
     selected: String,
+    #[cfg(feature="native-knowledge-cli")]
+    knowledge: Option<(String, knowledge_envelope::ValidatedPackage)>,
     analysis: analysis::Snapshot,
     discovery: Value,
 }
@@ -32,10 +52,21 @@ fn open(path:&Path)->Result<Session>{
     ensure!(canonical.is_dir() && canonical.parent().is_some() && matches!(canonical.components().next(),Some(Component::Prefix(p)) if matches!(p.kind(),Prefix::VerbatimDisk(_))),"Refusing entire drive or network path");
     let root=Path::new(canonical.to_str().context("Invalid path")?.trim_start_matches(r"\\?\"));
     let repo=snapshot::read(root,".")?;
-    Ok(Session{selected:path.to_str().context("Invalid project path")?.to_owned(),analysis:repo.snapshot()?, discovery:discovery::discover(&repo)})
+    Ok(Session{#[cfg(feature="native-knowledge-cli")] knowledge:None,selected:path.to_str().context("Invalid project path")?.to_owned(),analysis:repo.snapshot()?, discovery:discovery::discover(&repo)})
 }
 
 fn describe(name:&str)->Value{
+    #[cfg(feature="native-knowledge-cli")]
+    if name==KNOWLEDGE {
+        return json!({"name":name,"description":"Query an inline validated package or the exact optional package directory fixed at startup. No call opens any path.",
+            "inputSchema":{"type":"object","required":["package"],"additionalProperties":false,"properties":{
+                "package":{"anyOf":[{"type":"string"},{"type":"object"}]},
+                "capability_id":{"anyOf":[{"type":"string"},{"type":"null"}],"default":null},
+                "query":{"anyOf":[{"type":"string"},{"type":"null"}],"default":null},
+                "limit":{"type":"integer","default":20,"minimum":1,"maximum":100}}},
+            "outputSchema":{"type":"object","additionalProperties":true},
+            "annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}});
+    }
     if name==IDENTITY{
         return json!({"name":name,"description":"Read this process's actual schemas, effects and version identity.",
             "inputSchema":{"type":"object","properties":{
@@ -64,6 +95,8 @@ fn call(session:&Session,params:&Value)->Value{
     let known:&[&str]=match name{
         INSPECT=>&["limit","path","scope"],
         DISCOVER=>&["entrypoints","output","path"],
+        #[cfg(feature="native-knowledge-cli")]
+        KNOWLEDGE=>&["capability_id","limit","package","query"],
         IDENTITY=>&["expected_digest","include_catalog"],
         _=>return failed(&format!("Unknown tool: {name}")),
     };
@@ -77,6 +110,13 @@ fn call(session:&Session,params:&Value)->Value{
     }
     if name==IDENTITY{
         return identity(args);
+    }
+    #[cfg(feature="native-knowledge-cli")]
+    if name==KNOWLEDGE{
+        return match knowledge(session,args){
+            Ok(answer)=>result(answer),
+            Err(_)=>failed("Knowledge package or query refused")
+        };
     }
     if !matches!(args.get("path").and_then(Value::as_str),Some(p) if p==session.selected || p==session.analysis.root){
         return failed("Only the startup repository is available");
@@ -128,12 +168,12 @@ fn identity(args:&serde_json::Map<String,Value>)->Value{
         let annotations=&tool["annotations"];
         json!({"name":name,"input_schema":tool["inputSchema"],"output_schema":tool["outputSchema"],
             "description":tool["description"],"annotations":annotations,
-            "policy":{"revision":1,"effects":[if name==IDENTITY{"read_contract"}else{"read_target"}],
+            "policy":{"revision":1,"effects":[if name==IDENTITY{"read_contract"}else if name=="query_agent_knowledge"{"read_evidence"}else{"read_target"}],
             "annotations":annotations,"target_content":if name==IDENTITY{"none"}else{"untrusted"}}})
     });
     let canonical=canonical(&json!({"schema_version":1,"contract_revision":CONTRACT_REVISION,
         "package_version":version,"operations":catalog}));
-    let digest=snapshot::sha(canonical.to_string().as_bytes());
+    let digest=core_assets::sha(canonical.to_string().as_bytes());
     let mut report=json!({"schema_version":1,"operation":"identity","version":version,
         "operation_count":catalog.len(),"operation_contract_digest":digest,"contract_revision":CONTRACT_REVISION,
         "catalog_scope":SCOPE,"compatibility":match expected {
@@ -142,6 +182,25 @@ fn identity(args:&serde_json::Map<String,Value>)->Value{
         "This scoped native MCP catalog is not the upstream catalog."]});
     if include{report["catalog"]=json!(catalog)}
     result(report)
+}
+#[cfg(feature="native-knowledge-cli")]
+fn knowledge(session:&Session,args:&serde_json::Map<String,Value>)->Result<Value>{
+    static FOLD:std::sync::LazyLock<Value>=std::sync::LazyLock::new(||
+        serde_json::from_str(include_str!("../data/ucd-15.0.0-full-casefold.json")).expect("validated embedded Unicode casefold"));
+    let selected=args.get("package").context("Missing knowledge package")?;
+    let inline;
+    let validated=if let Some(path)=selected.as_str(){
+        let (bound,accepted)=session.knowledge.as_ref().context("No startup knowledge package")?;
+        ensure!(path==bound,"Only the exact startup package is available");
+        accepted
+    }else{
+        ensure!(selected.is_object(),"Invalid knowledge package shape");
+        inline=knowledge_envelope::validated(&serde_json::to_vec(selected)?)?;
+        &inline
+    };
+    let mut filter=args.clone();
+    filter.remove("package");
+    knowledge_query::slice(validated,&Value::Object(filter),&FOLD)
 }
 fn rpc(session:&Session,q:Value)->Option<Value>{
     let id=q.get("id")?;
@@ -164,8 +223,14 @@ fn rpc(session:&Session,q:Value)->Option<Value>{
 fn main()->Result<()>{
     let mut args=std::env::args_os().skip(1);
     let dir=args.next().context("Usage: sub_nano_mcp ABSOLUTE_PROJECT_PATH")?;
-    ensure!(args.next().is_none(),"Provide exactly one trusted local repository");
-    let session=open(Path::new(&dir))?;
+    let mut session=open(Path::new(&dir))?;
+    #[cfg(feature="native-knowledge-cli")]
+    if let Some(path)=args.next(){
+        let key=path.to_str().context("Invalid knowledge package path")?.to_owned();
+        let files=knowledge_handles::read(Path::new(&path))?;
+        session.knowledge=Some((key,knowledge_directory::validated_files(&files)?));
+    }
+    ensure!(args.next().is_none(),"Expected one local repository and at most one local knowledge package");
     let mut input=io::stdin().lock();
     let mut output=io::stdout().lock();
     let mut buf=Vec::new();
