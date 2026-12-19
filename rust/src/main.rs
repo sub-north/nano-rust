@@ -102,6 +102,14 @@ fn run() -> Result<()> {
             println!("{}", sub_nano_rust::pe_tools::run_pe_cli(rest)?);
             Ok(())
         }
+        "pe-bench" => {
+            println!("{}", sub_nano_rust::pe_bench::run_pe_bench_cli(rest)?);
+            Ok(())
+        }
+        "codegraph" => {
+            println!("{}", sub_nano_rust::scope_ext::run_scope_ext_cli(&args)?);
+            Ok(())
+        }
         "autofa" => {
             println!("{}", sub_nano_rust::autofa::run_autofa_cli(rest)?);
             Ok(())
