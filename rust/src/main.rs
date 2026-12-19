@@ -97,6 +97,19 @@ fn run() -> Result<()> {
         "baseline" => cli_verify::baseline_command(rest),
         "verify" => cli_verify::verify_command(rest),
         "serve" => sub_nano_rust::mcp::serve_stdio(),
+        "serve-pe" => sub_nano_rust::mcp::serve_pe_stdio(),
+        "pe" => {
+            println!("{}", sub_nano_rust::pe_tools::run_pe_cli(rest)?);
+            Ok(())
+        }
+        "autofa" => {
+            println!("{}", sub_nano_rust::autofa::run_autofa_cli(rest)?);
+            Ok(())
+        }
+        "harness" => {
+            println!("{}", sub_nano_rust::harness::run_harness_cli(rest)?);
+            Ok(())
+        }
         "workflow" => print_embedded("workflow.json", include_str!("../assets/workflow.json")),
         "scope-audit" => scope_audit(rest),
         _ => Err(anyhow!("unsupported command: {command}")),
@@ -247,7 +260,13 @@ fn prompts(args: &[String]) -> Result<()> {
                 Ok(())
             }
         }
-        _ => Err(anyhow!("usage: sub-nano-rust prompts list [--json]")),
+        Some("show" | "find" | "check" | "role") => {
+            println!("{}", sub_nano_rust::prompts_ext::run_prompts_ext_cli(args)?);
+            Ok(())
+        }
+        _ => Err(anyhow!(
+            "usage: sub-nano-rust prompts <list [--json] | show <id> | find <query> [--role <r>] | check | role <role>>"
+        )),
     }
 }
 

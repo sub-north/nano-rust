@@ -2071,6 +2071,43 @@ pub fn serve_stdio() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Separate PE tool registry for `Sub-REx64` (`pe_*` namespace, 8 tools).
+/// Keeps the 51-operation Nanolize registry and digest completely unchanged.
+pub fn pe_registry() -> InMemoryRegistry {
+    let mut registry = InMemoryRegistry::new();
+    for def in crate::pe_tools::pe_tool_definitions() {
+        let spec: ToolSpec =
+            serde_json::from_value(def).expect("pe_tool_definitions must match ToolSpec schema");
+        let name = spec.name.clone();
+        registry.register(spec, move |args| {
+            let value = Value::Object(args.clone());
+            match crate::pe_tools::call_pe_tool(&name, &value) {
+                Ok(result) => Ok(ToolCallResult::text(
+                    serde_json::to_string(&result).unwrap_or_else(|_| result.to_string()),
+                )),
+                Err(err) => Err(ToolError::new(err.to_string())),
+            }
+        });
+    }
+    registry
+}
+
+/// Serve the separate 8-tool `pe_*` MCP registry over stdin/stdout until EOF.
+pub fn serve_pe_stdio() -> anyhow::Result<()> {
+    let info = ServerInfo {
+        name: "sub-rex64-pe".to_string(),
+        title: Some("Sub-REx64 PE Tools".to_string()),
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        instructions: Some(
+            "Whole-binary Windows x64 PE inspection, decompilation, evidence, gate selection, and job recipe tools backed by Zword and SubNano."
+                .to_string(),
+        ),
+    };
+    let mut server = Server::with_info(io::stdin().lock(), io::stdout().lock(), pe_registry(), info);
+    server.serve()?;
+    Ok(())
+}
+
 /// Convenience alias for a stdio server over the example registry: kept for the protocol core
 /// tests and incremental example use. Production callers use [`serve_stdio`] instead.
 pub fn stdio_server() -> Server<io::StdinLock<'static>, io::StdoutLock<'static>, InMemoryRegistry> {
@@ -4348,5 +4385,30 @@ docs = ["sphinx"]
         );
         assert_eq!(missing_root["result"]["isError"], true);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn pe_registry_lists_and_rejects_bad_calls_over_jsonrpc() {
+        let input = concat!(
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
+            "\n",
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"pe_select","arguments":{"nope":1}}}"#,
+            "\n",
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"not_a_pe_tool","arguments":{}}}"#,
+            "\n"
+        );
+        let responses = run_session_with(input, pe_registry(), ServerInfo::default());
+        assert_eq!(responses.len(), 3);
+        let tools = responses[0]["result"]["tools"]
+            .as_array()
+            .expect("tools array");
+        assert_eq!(tools.len(), 8);
+        assert!(tools.iter().all(|t| {
+            t["name"]
+                .as_str()
+                .is_some_and(|n| n.starts_with("pe_"))
+        }));
+        assert_eq!(responses[1]["result"]["isError"], true);
+        assert_eq!(responses[2]["error"]["code"], INVALID_PARAMS);
     }
 }
